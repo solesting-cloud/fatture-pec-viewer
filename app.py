@@ -784,17 +784,17 @@ class InvoiceSheetCanvas(tk.Frame):
 
     def _configure_tags(self):
         self.text.tag_configure("banner", background="#0F172A", foreground="#FFFFFF", font=("Segoe UI", 12, "bold"), spacing1=8, spacing3=4, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("banner_sub", background="#1E293B", foreground="#E2E8F0", font=("Segoe UI", 8.5), spacing1=2, spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 8.5), spacing1=4, spacing3=6, lmargin1=8, lmargin2=8, rmargin=8)
+        self.text.tag_configure("banner_sub", background="#1E293B", foreground="#E2E8F0", font=("Segoe UI", 9), spacing1=2, spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
+        self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 9), spacing1=4, spacing3=6, lmargin1=8, lmargin2=8, rmargin=8)
         self.text.tag_configure("sec_hdr", background="#F1F5F9", foreground="#0F172A", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=4, lmargin1=6, lmargin2=6)
         self.text.tag_configure("label", foreground="#475569", font=("Segoe UI", 8.5, "bold"))
         self.text.tag_configure("val", foreground="#0F172A", font=("Segoe UI", 9))
         self.text.tag_configure("val_bold", foreground="#0F172A", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 8.5))
-        self.text.tag_configure("tbl_hdr", background="#1E293B", foreground="#FFFFFF", font=("Consolas", 8.5, "bold"), spacing1=4, spacing3=4)
-        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#0F172A", font=("Consolas", 8.5))
-        self.text.tag_configure("row_odd", background="#F8FAFC", foreground="#0F172A", font=("Consolas", 8.5))
-        self.text.tag_configure("total_line", background="#F8FAFC", foreground="#0F172A", font=("Segoe UI", 9.5, "bold"))
+        self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 9))
+        self.text.tag_configure("tbl_hdr", background="#1E293B", foreground="#FFFFFF", font=("Consolas", 9, "bold"), spacing1=4, spacing3=4)
+        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#0F172A", font=("Consolas", 9))
+        self.text.tag_configure("row_odd", background="#F8FAFC", foreground="#0F172A", font=("Consolas", 9))
+        self.text.tag_configure("total_line", background="#F8FAFC", foreground="#0F172A", font=("Segoe UI", 10, "bold"))
         self.text.tag_configure("grand_total", background="#0F172A", foreground="#38BDF8", font=("Segoe UI", 11, "bold"), spacing1=6, spacing3=6, lmargin1=8, rmargin=8)
         self.text.tag_configure("rule", foreground="#CBD5E1", font=("Consolas", 8))
 
@@ -949,7 +949,7 @@ class InvoiceSheetCanvas(tk.Frame):
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.1")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.2")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
