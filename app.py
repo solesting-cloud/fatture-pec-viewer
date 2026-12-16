@@ -754,11 +754,11 @@ class DatabaseManager:
 
 
 class InvoiceSheetCanvas(tk.Frame):
-    """Anteprima su pagina unica stile fattura completa, con intestazione PEC/SdI e tutti i dati."""
+    """Anteprima stile documento fattura classico su pagina unica con intestazione PEC e dati completi."""
 
     def __init__(self, parent):
-        super().__init__(parent, bg="#E2E8F0")
-        outer = tk.Frame(self, bg="#E2E8F0")
+        super().__init__(parent, bg="#E5E7EB")
+        outer = tk.Frame(self, bg="#E5E7EB")
         outer.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         self.text = tk.Text(
@@ -766,11 +766,11 @@ class InvoiceSheetCanvas(tk.Frame):
             wrap=tk.WORD,
             font=("Segoe UI", 9),
             bg="#FFFFFF",
-            fg="#0F172A",
+            fg="#111827",
             relief=tk.SOLID,
             borderwidth=1,
-            padx=18,
-            pady=14,
+            padx=20,
+            pady=16,
             cursor="arrow",
         )
         self.v_scroll = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=self.text.yview)
@@ -783,27 +783,31 @@ class InvoiceSheetCanvas(tk.Frame):
         self.render_invoice(None)
 
     def _configure_tags(self):
-        self.text.tag_configure("banner", background="#0F172A", foreground="#FFFFFF", font=("Segoe UI", 12, "bold"), spacing1=8, spacing3=4, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("banner_sub", background="#1E293B", foreground="#E2E8F0", font=("Segoe UI", 9), spacing1=2, spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 9), spacing1=4, spacing3=6, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("sec_hdr", background="#F1F5F9", foreground="#0F172A", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=4, lmargin1=6, lmargin2=6)
-        self.text.tag_configure("label", foreground="#475569", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("val", foreground="#0F172A", font=("Segoe UI", 9))
-        self.text.tag_configure("val_bold", foreground="#0F172A", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 9))
-        self.text.tag_configure("tbl_hdr", background="#1E293B", foreground="#FFFFFF", font=("Consolas", 9, "bold"), spacing1=4, spacing3=4)
-        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#0F172A", font=("Consolas", 9))
-        self.text.tag_configure("row_odd", background="#F8FAFC", foreground="#0F172A", font=("Consolas", 9))
-        self.text.tag_configure("total_line", background="#F8FAFC", foreground="#0F172A", font=("Segoe UI", 10, "bold"))
-        self.text.tag_configure("grand_total", background="#0F172A", foreground="#38BDF8", font=("Segoe UI", 11, "bold"), spacing1=6, spacing3=6, lmargin1=8, rmargin=8)
-        self.text.tag_configure("rule", foreground="#CBD5E1", font=("Consolas", 8))
+        self.text.tag_configure("inv_title", foreground="#111827", font=("Segoe UI", 20, "bold"), spacing1=2, spacing3=4)
+        self.text.tag_configure("vendor_right", foreground="#1F2937", font=("Segoe UI", 9), justify=tk.RIGHT, spacing1=1, spacing3=1)
+        self.text.tag_configure("vendor_bold", foreground="#111827", font=("Segoe UI", 10, "bold"), justify=tk.RIGHT, spacing1=2, spacing3=2)
+        self.text.tag_configure("doc_meta_l", foreground="#111827", font=("Segoe UI", 9, "bold"), spacing1=6, spacing3=4)
+        self.text.tag_configure("pec_strip", background="#F3F4F6", foreground="#1F2937", font=("Segoe UI", 8), spacing1=4, spacing3=6, lmargin1=6, lmargin2=6, rmargin=6)
+        self.text.tag_configure("dark_bar", background="#111827", foreground="#FFFFFF", font=("Segoe UI", 9, "bold"), spacing1=5, spacing3=5, lmargin1=4, lmargin2=4, rmargin=4)
+        self.text.tag_configure("bill_lbl", foreground="#374151", font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("bill_val", foreground="#111827", font=("Segoe UI", 9))
+        self.text.tag_configure("tbl_hdr", foreground="#111827", font=("Consolas", 9, "bold"), underline=True, spacing1=4, spacing3=4)
+        self.text.tag_configure("tbl_row_even", background="#FFFFFF", foreground="#111827", font=("Consolas", 9), spacing1=2, spacing3=2)
+        self.text.tag_configure("tbl_row_odd", background="#F9FAFB", foreground="#111827", font=("Consolas", 9), spacing1=2, spacing3=2)
+        self.text.tag_configure("grid_line", foreground="#9CA3AF", font=("Consolas", 8))
+        self.text.tag_configure("pay_box", background="#FFFFFF", foreground="#111827", font=("Segoe UI", 9), lmargin1=8, lmargin2=8, rmargin=8, spacing1=4, spacing3=4)
+        self.text.tag_configure("sum_lbl", foreground="#374151", font=("Segoe UI", 9, "bold"), justify=tk.RIGHT)
+        self.text.tag_configure("sum_val", foreground="#111827", font=("Consolas", 9, "bold"), justify=tk.RIGHT)
+        self.text.tag_configure("grand_lbl", foreground="#111827", font=("Segoe UI", 10, "bold"), justify=tk.RIGHT, spacing1=4)
+        self.text.tag_configure("grand_val", foreground="#111827", font=("Consolas", 10, "bold"), justify=tk.RIGHT, spacing1=4)
+        self.text.tag_configure("footer_note", foreground="#374151", font=("Segoe UI", 9, "bold"), justify=tk.CENTER, spacing1=8, spacing3=6)
 
     def render_invoice(self, parsed: dict | None):
         self.text.configure(state=tk.NORMAL)
         self.text.delete("1.0", tk.END)
 
         if not parsed:
-            self.text.insert(tk.END, "\n\nSeleziona una fattura dall'elenco a sinistra per visualizzarla su pagina unica completa.\n", "label")
+            self.text.insert(tk.END, "\n\nSeleziona una fattura dall'elenco a sinistra per visualizzarla su pagina unica.\n", "bill_lbl")
             self.text.configure(state=tk.DISABLED)
             return
 
@@ -812,135 +816,116 @@ class InvoiceSheetCanvas(tk.Frame):
         ces = p.get("cessionario", {})
         tr = p.get("trasmissione", {})
 
-        self.text.insert(tk.END, f" {p.get('tipo_doc_desc', 'Fattura').upper()} N° {p['numero']}   [{p['formato']}] \n", "banner")
+        # 1. Titolo principale (sinistra) + Dati Fornitore/Mittente (destra)
+        doc_label = "FATTURA" if p.get("tipo_doc") == "TD01" else p.get("tipo_doc_desc", "FATTURA").upper()
+        self.text.insert(tk.END, f"{doc_label}\n", "inv_title")
+
+        vendor_lines = [ced.get("nome", p["fornitore"])]
+        if ced.get("indirizzo"):
+            vendor_lines.append(ced["indirizzo"])
+        if ced.get("citta"):
+            vendor_lines.append(ced["citta"])
+        if ced.get("piva"):
+            vendor_lines.append(f"P.IVA: {ced['piva']}")
+        if ced.get("cf") and ced.get("cf") != ced.get("piva", "").replace("IT", ""):
+            vendor_lines.append(f"CF: {ced['cf']}")
+        if ced.get("pec"):
+            vendor_lines.append(f"PEC: {ced['pec']}")
+        elif ced.get("email"):
+            vendor_lines.append(f"Email: {ced['email']}")
+
+        for idx_v, vl in enumerate(vendor_lines):
+            self.text.insert(tk.END, vl + "\n", "vendor_bold" if idx_v == 0 else "vendor_right")
+
+        # 2. Riga Numero Fattura & Data
         self.text.insert(
             tk.END,
-            f" Data emissione: {format_date_it(p['data'])}   ·   Codice: {p['tipo_doc']}   ·   Valuta: {p.get('divisa', 'EUR')}   ·   File: {p.get('file_originale', '')} \n",
-            "banner_sub",
+            f"\nNumero Documento: {p['numero']}          |          Data: {format_date_it(p['data'])}          |          Tipo: {p['tipo_doc']} ({p['formato']})\n",
+            "doc_meta_l",
         )
 
-        pec_parts = []
+        # 3. Intestazione PEC & Trasmissione SdI ben visibile
+        pec_bits = []
         if tr.get("pec_destinatario"):
-            pec_parts.append(f"PEC Destinatario: {tr['pec_destinatario']}")
+            pec_bits.append(f"PEC Destinatario: {tr['pec_destinatario']}")
         if tr.get("codice_destinatario"):
-            pec_parts.append(f"Codice Destinatario SdI: {tr['codice_destinatario']}")
+            pec_bits.append(f"Cod. Destinatario SdI: {tr['codice_destinatario']}")
         if ced.get("pec"):
-            pec_parts.append(f"PEC Cedente: {ced['pec']}")
-        if ced.get("email") and ced.get("email") != ced.get("pec"):
-            pec_parts.append(f"Email Cedente: {ced['email']}")
+            pec_bits.append(f"PEC Mittente: {ced['pec']}")
         if tr.get("trasmittente"):
-            pec_parts.append(f"Trasmittente: {tr['trasmittente']}")
+            pec_bits.append(f"Trasmittente: {tr['trasmittente']}")
         if tr.get("progressivo"):
-            pec_parts.append(f"Prog. Invio: {tr['progressivo']}")
-        if tr.get("formato_sdi"):
-            pec_parts.append(f"Formato SdI: {tr['formato_sdi']}")
+            pec_bits.append(f"Prog. Invio: {tr['progressivo']}")
+        if p.get("file_originale"):
+            pec_bits.append(f"File: {p['file_originale']}")
+        self.text.insert(tk.END, "INTESTAZIONE PEC / SDI: " + ("  ·  ".join(pec_bits) if pec_bits else "Trasmissione FatturaPA / PEC") + "\n", "pec_strip")
 
-        pec_summary = "   |   ".join(pec_parts) if pec_parts else "Canale PEC / SdI (nessun indirizzo PEC esplicito nel tracciato XML)"
-        self.text.insert(tk.END, f" INTESTAZIONE PEC & TRASMISSIONE SDI:  {pec_summary} \n", "pec_box")
-
-        self.text.insert(tk.END, " FORNITORE (CEDENTE / PRESTATORE) \n", "sec_hdr")
-        self.text.insert(tk.END, "Ragione Sociale: ", "label")
-        self.text.insert(tk.END, f"{ced.get('nome', p['fornitore'])}   ", "val_bold")
-        if ced.get("piva"):
-            self.text.insert(tk.END, "P.IVA: ", "label")
-            self.text.insert(tk.END, f"{ced['piva']}   ", "mono")
-        if ced.get("cf"):
-            self.text.insert(tk.END, "CF: ", "label")
-            self.text.insert(tk.END, f"{ced['cf']}   ", "mono")
-        if ced.get("regime"):
-            self.text.insert(tk.END, "Regime: ", "label")
-            self.text.insert(tk.END, f"{ced['regime']}", "val")
-        self.text.insert(tk.END, "\n")
-
-        ced_addr = " · ".join(x for x in [ced.get("indirizzo", ""), ced.get("citta", ""), f"Tel: {ced['tel']}" if ced.get("tel") else ""] if x)
-        if ced_addr:
-            self.text.insert(tk.END, "Sede & Contatti: ", "label")
-            self.text.insert(tk.END, f"{ced_addr}\n", "val")
-
-        self.text.insert(tk.END, " CLIENTE / DESTINATARIO (CESSIONARIO / COMMITTENTE) \n", "sec_hdr")
-        self.text.insert(tk.END, "Denominazione: ", "label")
-        self.text.insert(tk.END, f"{ces.get('nome', '-')}   ", "val_bold")
-        if ces.get("piva"):
-            self.text.insert(tk.END, "P.IVA: ", "label")
-            self.text.insert(tk.END, f"{ces['piva']}   ", "mono")
-        if ces.get("cf"):
-            self.text.insert(tk.END, "CF: ", "label")
-            self.text.insert(tk.END, f"{ces['cf']}", "mono")
-        self.text.insert(tk.END, "\n")
-
-        ces_addr = " · ".join(x for x in [ces.get("indirizzo", ""), ces.get("citta", "")] if x)
-        if ces_addr:
-            self.text.insert(tk.END, "Indirizzo: ", "label")
-            self.text.insert(tk.END, f"{ces_addr}\n", "val")
-
+        # 4. Barra scura "Destinatario / Cliente"
+        self.text.insert(tk.END, "  DESTINATARIO / CLIENTE\n", "dark_bar")
+        self.text.insert(tk.END, "Nome / Rag. Soc.:  ", "bill_lbl")
+        self.text.insert(tk.END, f"{ces.get('nome', '-')}\n", "bill_val")
+        if ces.get("indirizzo") or ces.get("citta"):
+            addr_full = ", ".join(x for x in [ces.get("indirizzo", ""), ces.get("citta", "")] if x)
+            self.text.insert(tk.END, "Indirizzo:         ", "bill_lbl")
+            self.text.insert(tk.END, f"{addr_full}\n", "bill_val")
+        if ces.get("piva") or ces.get("cf"):
+            ids_txt = "  |  ".join(x for x in [f"P.IVA: {ces['piva']}" if ces.get("piva") else "", f"CF: {ces['cf']}" if ces.get("cf") else ""] if x)
+            self.text.insert(tk.END, "Codici Fiscali:    ", "bill_lbl")
+            self.text.insert(tk.END, f"{ids_txt}\n", "bill_val")
         if p.get("causale"):
-            self.text.insert(tk.END, "Causale: ", "label")
-            self.text.insert(tk.END, f"{p['causale']}\n", "val")
+            self.text.insert(tk.END, "Causale:           ", "bill_lbl")
+            self.text.insert(tk.END, f"{p['causale']}\n", "bill_val")
 
-        self.text.insert(tk.END, " DETTAGLIO BENI / SERVIZI \n", "sec_hdr")
-        self.text.insert(tk.END, f"{'#':<3} {'DESCRIZIONE':<44} {'Q.TA':>7} {'PRZ.UN.':>12} {'IVA':>6} {'TOTALE':>13}\n", "tbl_hdr")
+        # 5. Barra scura "Beni o Servizi" + Tabella righe
+        self.text.insert(tk.END, "\n  BENI O SERVIZI\n", "dark_bar")
+        self.text.insert(tk.END, f"{'DESCRIZIONE':<42} {'PREZZO':>11} {'Q.TA':>7} {'IVA':>6} {'IMPORTO':>12}\n", "tbl_hdr")
+        self.text.insert(tk.END, "-" * 76 + "\n", "grid_line")
 
         if not p["righe"]:
-            self.text.insert(tk.END, "Nessuna riga di dettaglio presente nel documento.\n", "label")
+            self.text.insert(tk.END, "Nessuna riga di dettaglio presente\n", "bill_val")
         else:
-            for idx, r in enumerate(p["righe"]):
-                tag_r = "row_even" if idx % 2 == 0 else "row_odd"
-                desc_one = (r["descrizione"] or "-").replace("\r", " ").replace("\n", " ").strip()
-                qta_full = f"{r['quantita']} {r.get('unita', '')}".strip()
-                line_str = (
-                    f"{str(r['num']):<3} "
-                    f"{desc_one[:44]:<44} "
-                    f"{qta_full[:7]:>7} "
-                    f"{format_eur(r['prezzo_unitario']):>12} "
+            for idx_r, r in enumerate(p["righe"]):
+                tag_row = "tbl_row_even" if idx_r % 2 == 0 else "tbl_row_odd"
+                desc_clean = (r["descrizione"] or "-").replace("\r", " ").replace("\n", " ").strip()
+                qta_txt = f"{r['quantita']} {r.get('unita', '')}".strip()
+                line_fmt = (
+                    f"{desc_clean[:42]:<42} "
+                    f"{format_eur(r['prezzo_unitario']):>11} "
+                    f"{qta_txt[:7]:>7} "
                     f"{(str(r['aliquota_iva']) + '%')[:6]:>6} "
-                    f"{format_eur(r['prezzo_totale']):>13}\n"
+                    f"{format_eur(r['prezzo_totale']):>12}\n"
                 )
-                self.text.insert(tk.END, line_str, tag_r)
-                if len(desc_one) > 44:
-                    self.text.insert(tk.END, f"    {desc_one[44:128]}\n", tag_r)
+                self.text.insert(tk.END, line_fmt, tag_row)
+                if len(desc_clean) > 42:
+                    self.text.insert(tk.END, f"  {desc_clean[42:120]}\n", tag_row)
+                self.text.insert(tk.END, "-" * 76 + "\n", "grid_line")
 
-        self.text.insert(tk.END, "-" * 92 + "\n", "rule")
-
-        if p.get("riepiloghi_iva"):
-            self.text.insert(tk.END, " RIEPILOGO IVA: ", "label")
-            iva_txt = "  |  ".join(
-                f"Aliq. {riep['aliquota']}%{(' (' + riep['natura'] + ')') if riep.get('natura') else ''}: "
-                f"Imp. {format_eur(riep['imponibile'])} / IVA {format_eur(riep['imposta'])}"
-                for riep in p["riepiloghi_iva"]
-            )
-            self.text.insert(tk.END, f"{iva_txt}\n", "val")
-
+        # 6. Sezione Pagamento / PEC (sinistra) + Riepilogo Totali (destra)
+        self.text.insert(tk.END, "\n")
+        pay_info_lines = []
         if p.get("pagamenti"):
-            self.text.insert(tk.END, " PAGAMENTI & SCADENZE:\n", "label")
             for pg in p["pagamenti"]:
-                parts_pg = []
                 if pg.get("modalita"):
-                    parts_pg.append(f"Modalità: {pg['modalita']}")
+                    pay_info_lines.append(f"Pagamento: {pg['modalita']}")
                 if pg.get("scadenza"):
-                    parts_pg.append(f"Scadenza: {format_date_it(pg['scadenza'])}")
-                if pg.get("importo"):
-                    parts_pg.append(f"Importo: {format_eur(pg['importo'])}")
+                    pay_info_lines.append(f"Scadenza: {format_date_it(pg['scadenza'])}")
                 if pg.get("iban"):
-                    parts_pg.append(f"IBAN: {pg['iban']}")
-                if pg.get("istituto"):
-                    parts_pg.append(f"Banca: {pg['istituto']}")
-                self.text.insert(tk.END, "   • " + "  ·  ".join(parts_pg) + "\n", "mono")
+                    pay_info_lines.append(f"IBAN: {pg['iban']}")
+        if ced.get("pec"):
+            pay_info_lines.append(f"PEC Mittente: {ced['pec']}")
+        elif ced.get("email"):
+            pay_info_lines.append(f"Email: {ced['email']}")
+        if not pay_info_lines:
+            pay_info_lines.append("Riferimento fattura elettronica PEC / SdI")
 
-        if p.get("allegati"):
-            att_names = ", ".join(f"{a['nome']} ({a['formato'] or 'file'})" for a in p["allegati"])
-            self.text.insert(tk.END, " ALLEGATI INTERNI: ", "label")
-            self.text.insert(tk.END, f"{att_names}\n", "val")
+        for pl in pay_info_lines[:4]:
+            self.text.insert(tk.END, f"  {pl}\n", "pay_box")
 
-        self.text.insert(
-            tk.END,
-            f"\n Imponibile: {format_eur(p['imponibile'])}     ·     Imposta IVA: {format_eur(p['iva'])}\n",
-            "total_line",
-        )
-        self.text.insert(
-            tk.END,
-            f" TOTALE DOCUMENTO:  {format_eur(p['totale'])} \n",
-            "grand_total",
-        )
+        self.text.insert(tk.END, f"Imponibile:   {format_eur(p['imponibile'])}\n", "sum_val")
+        self.text.insert(tk.END, f"Imposta IVA:  {format_eur(p['iva'])}\n", "sum_val")
+        self.text.insert(tk.END, f"TOTALE DOVUTO: {format_eur(p['totale'])}\n", "grand_val")
+
+        self.text.insert(tk.END, "\n  Documento generato da Archivio Fatture Elettroniche PEC  \n", "footer_note")
 
         self.text.yview_moveto(0.0)
         self.text.configure(state=tk.DISABLED)
@@ -949,7 +934,7 @@ class InvoiceSheetCanvas(tk.Frame):
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.3")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.5")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
