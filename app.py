@@ -251,7 +251,10 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
 
     def parse_party(party_node, fallback_name="Sconosciuto") -> dict:
         if party_node is None:
-            return {"nome": fallback_name, "piva": "", "cf": "", "indirizzo": "", "citta": "", "regime": ""}
+            return {
+                "nome": fallback_name, "piva": "", "cf": "",
+                "indirizzo": "", "citta": "", "regime": "", "pec": "", "email": "", "tel": ""
+            }
         dati_anag = party_node.find("DatiAnagrafici")
         nome = find_text(dati_anag, "Anagrafica/Denominazione")
         if not nome:
@@ -272,6 +275,14 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
         prov = find_text(sede, "Provincia")
         indirizzo_riga = f"{via} {civico}".strip()
         citta_riga = " ".join(p for p in [cap, comune, f"({prov})" if prov else ""] if p).strip()
+
+        contatti = party_node.find("Contatti")
+        tel = find_text(contatti, "Telefono")
+        email_txt = find_text(contatti, "Email")
+        pec_txt = find_text(contatti, "PEC")
+        if not pec_txt and email_txt and "pec" in email_txt.lower():
+            pec_txt = email_txt
+
         return {
             "nome": nome,
             "piva": piva_full,
@@ -279,12 +290,30 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
             "indirizzo": indirizzo_riga,
             "citta": citta_riga,
             "regime": regime,
+            "pec": pec_txt,
+            "email": email_txt,
+            "tel": tel,
         }
 
     header = root.find("FatturaElettronicaHeader")
     body = root.find("FatturaElettronicaBody")
     if body is None:
         raise ValueError("Il file non contiene il nodo FatturaElettronicaBody.")
+
+    trasm = header.find("DatiTrasmissione") if header is not None else None
+    id_trasm_paese = find_text(trasm, "IdTrasmittente/IdPaese", "IT")
+    id_trasm_cod = find_text(trasm, "IdTrasmittente/IdCodice", "")
+    prog_invio = find_text(trasm, "ProgressivoInvio", "")
+    fmt_trasm = find_text(trasm, "FormatoTrasmissione", "")
+    cod_dest = find_text(trasm, "CodiceDestinatario", "")
+    pec_dest = find_text(trasm, "PECDestinatario", "")
+    trasm_info = {
+        "trasmittente": f"{id_trasm_paese}{id_trasm_cod}" if id_trasm_cod else "",
+        "progressivo": prog_invio,
+        "formato_sdi": fmt_trasm,
+        "codice_destinatario": cod_dest,
+        "pec_destinatario": pec_dest,
+    }
 
     cedente_info = parse_party(header.find("CedentePrestatore") if header is not None else None, "Fornitore Sconosciuto")
     cessionario_info = parse_party(header.find("CessionarioCommittente") if header is not None else None, "Cliente / Destinatario")
@@ -379,6 +408,7 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
     formato_file = "XML.P7M" if source_filename.lower().endswith(".p7m") else "XML"
 
     return {
+        "file_originale": source_filename,
         "tipo_doc": tipo_doc,
         "tipo_doc_desc": tipo_doc_desc,
         "numero": numero,
@@ -386,6 +416,7 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
         "divisa": divisa,
         "fornitore": cedente_info["nome"],
         "piva": cedente_info["piva"] or cedente_info["cf"],
+        "trasmissione": trasm_info,
         "cedente": cedente_info,
         "cessionario": cessionario_info,
         "imponibile": round(imponibile_tot, 2),
@@ -401,10 +432,11 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
 
 
 def build_invoice_html(parsed: dict) -> str:
-    """Genera l'HTML professionale stile documento fattura reale, pronto per stampa o PDF."""
+    """Genera l'HTML su pagina unica con intestazione PEC/SdI e tutti i dati della fattura."""
     esc = html_lib.escape
     ced = parsed.get("cedente", {})
     ces = parsed.get("cessionario", {})
+    tr = parsed.get("trasmissione", {})
 
     rows_html = ""
     for idx, r in enumerate(parsed["righe"]):
@@ -422,7 +454,24 @@ def build_invoice_html(parsed: dict) -> str:
         """
 
     if not rows_html:
-        rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;padding:16px;">Nessuna riga di dettaglio presente</td></tr>'
+        rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;padding:12px;">Nessuna riga di dettaglio presente</td></tr>'
+
+    pec_items = []
+    if tr.get("pec_destinatario"):
+        pec_items.append(f"<b>PEC Destinatario:</b> {esc(tr['pec_destinatario'])}")
+    if tr.get("codice_destinatario"):
+        pec_items.append(f"<b>Cod. Destinatario SdI:</b> {esc(tr['codice_destinatario'])}")
+    if ced.get("pec"):
+        pec_items.append(f"<b>PEC Cedente:</b> {esc(ced['pec'])}")
+    if ced.get("email") and ced.get("email") != ced.get("pec"):
+        pec_items.append(f"<b>Email Cedente:</b> {esc(ced['email'])}")
+    if tr.get("trasmittente"):
+        pec_items.append(f"<b>Trasmittente:</b> {esc(tr['trasmittente'])}")
+    if tr.get("progressivo"):
+        pec_items.append(f"<b>Prog. Invio:</b> {esc(tr['progressivo'])}")
+    if tr.get("formato_sdi"):
+        pec_items.append(f"<b>Formato SdI:</b> {esc(tr['formato_sdi'])}")
+    pec_bar_html = " &nbsp;·&nbsp; ".join(pec_items) if pec_items else "Canale PEC / SdI"
 
     default_pay_html = '<div class="pay-box"><div class="section-lbl">DATI PAGAMENTO</div>Nessun dettaglio di pagamento specificato nell\'XML.</div>'
     if parsed.get("pagamenti"):
@@ -457,10 +506,14 @@ def build_invoice_html(parsed: dict) -> str:
         ced_lines.append(f"P.IVA: <b>{esc(ced['piva'])}</b>")
     if ced.get("cf"):
         ced_lines.append(f"Cod. Fiscale: {esc(ced['cf'])}")
+    if ced.get("regime"):
+        ced_lines.append(f"Regime Fiscale: {esc(ced['regime'])}")
     if ced.get("indirizzo"):
         ced_lines.append(esc(ced["indirizzo"]))
     if ced.get("citta"):
         ced_lines.append(esc(ced["citta"]))
+    if ced.get("tel"):
+        ced_lines.append(f"Tel: {esc(ced['tel'])}")
     ced_detail_html = "<br>".join(ced_lines)
 
     ces_lines = []
@@ -480,32 +533,34 @@ def build_invoice_html(parsed: dict) -> str:
 <meta charset="utf-8">
 <title>{esc(parsed['tipo_doc_desc'])} {esc(parsed['numero'])} - {esc(parsed['fornitore'])}</title>
 <style>
+  @page {{ size: A4 portrait; margin: 12mm; }}
   * {{ box-sizing: border-box; }}
-  body {{ font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 24px; background: #E2E8F0; color: #0F172A; }}
-  .sheet {{ max-width: 860px; margin: 0 auto; background: #FFFFFF; border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,0.12); overflow: hidden; border: 1px solid #CBD5E1; }}
-  .top-banner {{ background: linear-gradient(135deg, #0F172A, #1E3A5F); color: #FFFFFF; padding: 20px 26px; display: flex; justify-content: space-between; align-items: center; }}
-  .doc-title {{ font-size: 20px; font-weight: 700; letter-spacing: 0.4px; }}
-  .doc-sub {{ font-size: 12px; color: #CBD5E1; margin-top: 4px; }}
-  .badge {{ background: #0EA5E9; color: #FFFFFF; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 700; }}
-  .content {{ padding: 24px 26px; }}
-  .parties {{ display: flex; gap: 16px; margin-bottom: 18px; }}
-  .party-card {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 8px; padding: 12px 14px; background: #F8FAFC; }}
-  .section-lbl {{ font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: #0284C7; margin-bottom: 6px; text-transform: uppercase; }}
-  .party-name {{ font-size: 15px; font-weight: 700; color: #0F172A; margin-bottom: 4px; }}
-  .party-detail {{ font-size: 12px; color: #334155; line-height: 1.45; }}
-  .meta-strip {{ display: flex; flex-wrap: wrap; gap: 16px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 14px; margin-bottom: 18px; font-size: 12.5px; }}
-  table.lines {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
-  table.lines th {{ background: #1E293B; color: #FFFFFF; padding: 9px 10px; font-weight: 600; text-align: left; }}
-  table.lines td {{ border-bottom: 1px solid #E2E8F0; padding: 8px 10px; }}
-  .footer-grid {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-top: 20px; }}
-  .pay-box {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 8px; padding: 12px 14px; background: #F8FAFC; font-size: 12px; line-height: 1.5; }}
-  .totals-box {{ width: 320px; border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; }}
-  .totals-box table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
-  .totals-box td {{ padding: 8px 12px; border-bottom: 1px solid #E2E8F0; }}
-  .grand-row {{ background: #0F172A; color: #FFFFFF; font-size: 15px; font-weight: 700; }}
-  .toolbar {{ max-width: 860px; margin: 0 auto 12px auto; display: flex; justify-content: flex-end; }}
-  .btn-print {{ background: #0284C7; color: #FFFFFF; border: none; border-radius: 6px; padding: 9px 16px; font-weight: 700; cursor: pointer; font-size: 13px; }}
-  @media print {{ body {{ background: #FFFFFF; padding: 0; }} .sheet {{ box-shadow: none; border: none; }} .no-print {{ display: none; }} }}
+  body {{ font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 16px; background: #E2E8F0; color: #0F172A; }}
+  .sheet {{ max-width: 900px; margin: 0 auto; background: #FFFFFF; border-radius: 8px; box-shadow: 0 6px 20px rgba(15,23,42,0.12); overflow: hidden; border: 1px solid #CBD5E1; }}
+  .top-banner {{ background: linear-gradient(135deg, #0F172A, #1E3A5F); color: #FFFFFF; padding: 16px 22px; display: flex; justify-content: space-between; align-items: center; }}
+  .doc-title {{ font-size: 18px; font-weight: 700; }}
+  .doc-sub {{ font-size: 11.5px; color: #CBD5E1; margin-top: 3px; }}
+  .badge {{ background: #0284C7; color: #FFFFFF; padding: 4px 11px; border-radius: 16px; font-size: 11.5px; font-weight: 700; }}
+  .pec-banner {{ background: #F0F9FF; border-bottom: 1px solid #BAE6FD; color: #0C4A6E; padding: 9px 22px; font-size: 11.5px; line-height: 1.45; }}
+  .content {{ padding: 18px 22px; }}
+  .parties {{ display: flex; gap: 14px; margin-bottom: 14px; }}
+  .party-card {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 7px; padding: 10px 12px; background: #F8FAFC; }}
+  .section-lbl {{ font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; color: #0284C7; margin-bottom: 4px; text-transform: uppercase; }}
+  .party-name {{ font-size: 14px; font-weight: 700; color: #0F172A; margin-bottom: 3px; }}
+  .party-detail {{ font-size: 11.5px; color: #334155; line-height: 1.4; }}
+  .meta-strip {{ background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 7px; padding: 8px 12px; margin-bottom: 14px; font-size: 12px; }}
+  table.lines {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+  table.lines th {{ background: #1E293B; color: #FFFFFF; padding: 7px 9px; font-weight: 600; text-align: left; }}
+  table.lines td {{ border-bottom: 1px solid #E2E8F0; padding: 6px 9px; }}
+  .footer-grid {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 16px; }}
+  .pay-box {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 7px; padding: 10px 12px; background: #F8FAFC; font-size: 11.5px; line-height: 1.45; }}
+  .totals-box {{ width: 310px; border: 1px solid #CBD5E1; border-radius: 7px; overflow: hidden; }}
+  .totals-box table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+  .totals-box td {{ padding: 6px 10px; border-bottom: 1px solid #E2E8F0; }}
+  .grand-row {{ background: #0F172A; color: #FFFFFF; font-size: 14px; font-weight: 700; }}
+  .toolbar {{ max-width: 900px; margin: 0 auto 10px auto; display: flex; justify-content: flex-end; }}
+  .btn-print {{ background: #0284C7; color: #FFFFFF; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 12.5px; }}
+  @media print {{ body {{ background: #FFFFFF; padding: 0; }} .sheet {{ box-shadow: none; border: none; max-width: 100%; }} .no-print {{ display: none; }} }}
 </style>
 </head>
 <body>
@@ -516,9 +571,12 @@ def build_invoice_html(parsed: dict) -> str:
     <div class="top-banner">
       <div>
         <div class="doc-title">{esc(parsed['tipo_doc_desc']).upper()} N° {esc(parsed['numero'])}</div>
-        <div class="doc-sub">Data emissione: <b>{format_date_it(parsed['data'])}</b> &nbsp;·&nbsp; Codice Tipo: {esc(parsed['tipo_doc'])} &nbsp;·&nbsp; Valuta: {esc(parsed['divisa'])}</div>
+        <div class="doc-sub">Data emissione: <b>{format_date_it(parsed['data'])}</b> &nbsp;·&nbsp; Codice Tipo: {esc(parsed['tipo_doc'])} &nbsp;·&nbsp; Valuta: {esc(parsed['divisa'])} &nbsp;·&nbsp; File: {esc(parsed.get('file_originale', ''))}</div>
       </div>
       <div class="badge">{esc(parsed['formato'])}</div>
+    </div>
+    <div class="pec-banner">
+      <b>INTESTAZIONE PEC &amp; TRASMISSIONE SDI:</b> &nbsp; {pec_bar_html}
     </div>
     <div class="content">
       <div class="parties">
@@ -535,17 +593,17 @@ def build_invoice_html(parsed: dict) -> str:
       </div>
 
       <div class="meta-strip">
-        <div><b>Causale:</b> {esc(parsed['causale'] or 'Nessuna causale indicata')}</div>
+        <b>Causale:</b> {esc(parsed['causale'] or 'Nessuna causale indicata')}
       </div>
 
       <table class="lines">
         <thead>
           <tr>
-            <th style="text-align:center;width:40px;">#</th>
+            <th style="text-align:center;width:36px;">#</th>
             <th>Descrizione Bene / Servizio</th>
             <th style="text-align:right;width:72px;">Q.tà</th>
             <th style="text-align:right;width:96px;">Prezzo Un.</th>
-            <th style="text-align:right;width:64px;">IVA</th>
+            <th style="text-align:right;width:62px;">IVA</th>
             <th style="text-align:right;width:104px;">Importo</th>
           </tr>
         </thead>
@@ -696,249 +754,202 @@ class DatabaseManager:
 
 
 class InvoiceSheetCanvas(tk.Frame):
-    """Renderizza a destra una vera anteprima grafica stile foglio fattura A4 scorrevole."""
+    """Anteprima su pagina unica stile fattura completa, con intestazione PEC/SdI e tutti i dati."""
 
     def __init__(self, parent):
-        super().__init__(parent, bg="#CBD5E1")
-        self.canvas = tk.Canvas(self, bg="#CBD5E1", highlightthickness=0)
-        self.v_scroll = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self.v_scroll.set)
+        super().__init__(parent, bg="#E2E8F0")
+        outer = tk.Frame(self, bg="#E2E8F0")
+        outer.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.text = tk.Text(
+            outer,
+            wrap=tk.WORD,
+            font=("Segoe UI", 9.5),
+            bg="#FFFFFF",
+            fg="#0F172A",
+            relief=tk.SOLID,
+            borderwidth=1,
+            padx=18,
+            pady=14,
+            cursor="arrow",
+        )
+        self.v_scroll = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=self.text.yview)
+        self.text.configure(yscrollcommand=self.v_scroll.set)
+
+        self.text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        self._parsed = None
-        self.canvas.bind("<Configure>", lambda e: self.redraw())
-        self.canvas.bind("<Enter>", self._bind_mousewheel)
-        self.canvas.bind("<Leave>", self._unbind_mousewheel)
+        self._configure_tags()
+        self.render_invoice(None)
 
-    def _bind_mousewheel(self, _event=None):
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
-
-    def _unbind_mousewheel(self, _event=None):
-        self.canvas.unbind_all("<MouseWheel>")
-
-    def _on_mousewheel(self, event):
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+    def _configure_tags(self):
+        self.text.tag_configure("banner", background="#0F172A", foreground="#FFFFFF", font=("Segoe UI", 12, "bold"), spacing1=8, spacing3=4, lmargin1=8, lmargin2=8, rmargin=8)
+        self.text.tag_configure("banner_sub", background="#1E293B", foreground="#E2E8F0", font=("Segoe UI", 8.5), spacing1=2, spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
+        self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 8.5), spacing1=4, spacing3=6, lmargin1=8, lmargin2=8, rmargin=8)
+        self.text.tag_configure("sec_hdr", background="#F1F5F9", foreground="#0F172A", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=4, lmargin1=6, lmargin2=6)
+        self.text.tag_configure("label", foreground="#475569", font=("Segoe UI", 8.5, "bold"))
+        self.text.tag_configure("val", foreground="#0F172A", font=("Segoe UI", 9))
+        self.text.tag_configure("val_bold", foreground="#0F172A", font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 8.5))
+        self.text.tag_configure("tbl_hdr", background="#1E293B", foreground="#FFFFFF", font=("Consolas", 8.5, "bold"), spacing1=4, spacing3=4)
+        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#0F172A", font=("Consolas", 8.5))
+        self.text.tag_configure("row_odd", background="#F8FAFC", foreground="#0F172A", font=("Consolas", 8.5))
+        self.text.tag_configure("total_line", background="#F8FAFC", foreground="#0F172A", font=("Segoe UI", 9.5, "bold"))
+        self.text.tag_configure("grand_total", background="#0F172A", foreground="#38BDF8", font=("Segoe UI", 11, "bold"), spacing1=6, spacing3=6, lmargin1=8, rmargin=8)
+        self.text.tag_configure("rule", foreground="#CBD5E1", font=("Consolas", 8))
 
     def render_invoice(self, parsed: dict | None):
-        self._parsed = parsed
-        self.canvas.yview_moveto(0.0)
-        self.redraw()
+        self.text.configure(state=tk.NORMAL)
+        self.text.delete("1.0", tk.END)
 
-    def redraw(self):
-        self.canvas.delete("all")
-        cw = max(self.canvas.winfo_width(), 440)
-        margin = 14
-        sheet_w = cw - (margin * 2)
-        x0 = margin
-        x1 = x0 + sheet_w
-        y = margin
-
-        if not self._parsed:
-            self.canvas.create_rectangle(x0, y, x1, y + 180, fill="#FFFFFF", outline="#94A3B8")
-            self.canvas.create_text(
-                (x0 + x1) / 2,
-                y + 90,
-                text="Seleziona una fattura dall'elenco a sinistra\nper visualizzare l'anteprima grafica del documento.",
-                fill="#64748B",
-                font=("Segoe UI", 10),
-                justify=tk.CENTER,
-            )
-            self.canvas.configure(scrollregion=(0, 0, cw, y + 200))
+        if not parsed:
+            self.text.insert(tk.END, "\n\nSeleziona una fattura dall'elenco a sinistra per visualizzarla su pagina unica completa.\n", "label")
+            self.text.configure(state=tk.DISABLED)
             return
 
-        p = self._parsed
+        p = parsed
         ced = p.get("cedente", {})
         ces = p.get("cessionario", {})
+        tr = p.get("trasmissione", {})
 
-        sheet_bg = self.canvas.create_rectangle(x0, y, x1, y + 600, fill="#FFFFFF", outline="#94A3B8", width=1)
+        self.text.insert(tk.END, f" {p.get('tipo_doc_desc', 'Fattura').upper()} N° {p['numero']}   [{p['formato']}] \n", "banner")
+        self.text.insert(
+            tk.END,
+            f" Data emissione: {format_date_it(p['data'])}   ·   Codice: {p['tipo_doc']}   ·   Valuta: {p.get('divisa', 'EUR')}   ·   File: {p.get('file_originale', '')} \n",
+            "banner_sub",
+        )
 
-        # 1. Testata scura professionale della fattura
-        header_h = 58
-        self.canvas.create_rectangle(x0, y, x1, y + header_h, fill="#0F172A", outline="#0F172A")
-        doc_title = f"{p.get('tipo_doc_desc', 'Fattura').upper()} N° {p['numero']}"
-        self.canvas.create_text(
-            x0 + 14, y + 18,
-            text=doc_title, fill="#FFFFFF", font=("Segoe UI", 11, "bold"), anchor=tk.W
-        )
-        sub_meta = f"Data: {format_date_it(p['data'])}   ·   Codice: {p['tipo_doc']}   ·   Valuta: {p.get('divisa', 'EUR')}"
-        self.canvas.create_text(
-            x0 + 14, y + 40,
-            text=sub_meta, fill="#CBD5E1", font=("Segoe UI", 8.5), anchor=tk.W
-        )
-        badge_w = 66
-        self.canvas.create_rectangle(x1 - badge_w - 12, y + 17, x1 - 12, y + 41, fill="#0284C7", outline="")
-        self.canvas.create_text(
-            x1 - 12 - badge_w / 2, y + 29,
-            text=p["formato"], fill="#FFFFFF", font=("Segoe UI", 8, "bold")
-        )
-        y += header_h + 12
+        pec_parts = []
+        if tr.get("pec_destinatario"):
+            pec_parts.append(f"PEC Destinatario: {tr['pec_destinatario']}")
+        if tr.get("codice_destinatario"):
+            pec_parts.append(f"Codice Destinatario SdI: {tr['codice_destinatario']}")
+        if ced.get("pec"):
+            pec_parts.append(f"PEC Cedente: {ced['pec']}")
+        if ced.get("email") and ced.get("email") != ced.get("pec"):
+            pec_parts.append(f"Email Cedente: {ced['email']}")
+        if tr.get("trasmittente"):
+            pec_parts.append(f"Trasmittente: {tr['trasmittente']}")
+        if tr.get("progressivo"):
+            pec_parts.append(f"Prog. Invio: {tr['progressivo']}")
+        if tr.get("formato_sdi"):
+            pec_parts.append(f"Formato SdI: {tr['formato_sdi']}")
 
-        # 2. Due riquadri affiancati: FORNITORE (sx) e CLIENTE/DESTINATARIO (dx)
-        gap = 10
-        col_w = (sheet_w - 24 - gap) / 2
-        bx_left = x0 + 12
-        bx_right = bx_left + col_w + gap
-        box_h = 92
+        pec_summary = "   |   ".join(pec_parts) if pec_parts else "Canale PEC / SdI (nessun indirizzo PEC esplicito nel tracciato XML)"
+        self.text.insert(tk.END, f" INTESTAZIONE PEC & TRASMISSIONE SDI:  {pec_summary} \n", "pec_box")
 
-        self.canvas.create_rectangle(bx_left, y, bx_left + col_w, y + box_h, fill="#F8FAFC", outline="#CBD5E1")
-        self.canvas.create_text(bx_left + 8, y + 11, text="FORNITORE (CEDENTE)", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
-        self.canvas.create_text(
-            bx_left + 8, y + 26,
-            text=ced.get("nome", p["fornitore"]), fill="#0F172A", font=("Segoe UI", 9, "bold"),
-            width=col_w - 16, anchor=tk.NW
-        )
-        ced_lines = []
+        self.text.insert(tk.END, " FORNITORE (CEDENTE / PRESTATORE) \n", "sec_hdr")
+        self.text.insert(tk.END, "Ragione Sociale: ", "label")
+        self.text.insert(tk.END, f"{ced.get('nome', p['fornitore'])}   ", "val_bold")
         if ced.get("piva"):
-            ced_lines.append(f"P.IVA: {ced['piva']}")
-        if ced.get("cf") and ced.get("cf") != ced.get("piva", "").replace("IT", ""):
-            ced_lines.append(f"CF: {ced['cf']}")
-        if ced.get("indirizzo"):
-            ced_lines.append(ced["indirizzo"])
-        if ced.get("citta"):
-            ced_lines.append(ced["citta"])
-        self.canvas.create_text(
-            bx_left + 8, y + 46,
-            text="\n".join(ced_lines[:3]), fill="#334155", font=("Segoe UI", 8),
-            width=col_w - 16, anchor=tk.NW
-        )
+            self.text.insert(tk.END, "P.IVA: ", "label")
+            self.text.insert(tk.END, f"{ced['piva']}   ", "mono")
+        if ced.get("cf"):
+            self.text.insert(tk.END, "CF: ", "label")
+            self.text.insert(tk.END, f"{ced['cf']}   ", "mono")
+        if ced.get("regime"):
+            self.text.insert(tk.END, "Regime: ", "label")
+            self.text.insert(tk.END, f"{ced['regime']}", "val")
+        self.text.insert(tk.END, "\n")
 
-        self.canvas.create_rectangle(bx_right, y, bx_right + col_w, y + box_h, fill="#F8FAFC", outline="#CBD5E1")
-        self.canvas.create_text(bx_right + 8, y + 11, text="CLIENTE (DESTINATARIO)", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
-        self.canvas.create_text(
-            bx_right + 8, y + 26,
-            text=ces.get("nome", "-"), fill="#0F172A", font=("Segoe UI", 9, "bold"),
-            width=col_w - 16, anchor=tk.NW
-        )
-        ces_lines = []
+        ced_addr = " · ".join(x for x in [ced.get("indirizzo", ""), ced.get("citta", ""), f"Tel: {ced['tel']}" if ced.get("tel") else ""] if x)
+        if ced_addr:
+            self.text.insert(tk.END, "Sede & Contatti: ", "label")
+            self.text.insert(tk.END, f"{ced_addr}\n", "val")
+
+        self.text.insert(tk.END, " CLIENTE / DESTINATARIO (CESSIONARIO / COMMITTENTE) \n", "sec_hdr")
+        self.text.insert(tk.END, "Denominazione: ", "label")
+        self.text.insert(tk.END, f"{ces.get('nome', '-')}   ", "val_bold")
         if ces.get("piva"):
-            ces_lines.append(f"P.IVA: {ces['piva']}")
+            self.text.insert(tk.END, "P.IVA: ", "label")
+            self.text.insert(tk.END, f"{ces['piva']}   ", "mono")
         if ces.get("cf"):
-            ces_lines.append(f"CF: {ces['cf']}")
-        if ces.get("indirizzo"):
-            ces_lines.append(ces["indirizzo"])
-        if ces.get("citta"):
-            ces_lines.append(ces["citta"])
-        self.canvas.create_text(
-            bx_right + 8, y + 46,
-            text="\n".join(ces_lines[:3]), fill="#334155", font=("Segoe UI", 8),
-            width=col_w - 16, anchor=tk.NW
-        )
-        y += box_h + 10
+            self.text.insert(tk.END, "CF: ", "label")
+            self.text.insert(tk.END, f"{ces['cf']}", "mono")
+        self.text.insert(tk.END, "\n")
 
-        # 3. Barra Causale
+        ces_addr = " · ".join(x for x in [ces.get("indirizzo", ""), ces.get("citta", "")] if x)
+        if ces_addr:
+            self.text.insert(tk.END, "Indirizzo: ", "label")
+            self.text.insert(tk.END, f"{ces_addr}\n", "val")
+
         if p.get("causale"):
-            causale_txt = f"Causale: {p['causale']}"
-            self.canvas.create_rectangle(x0 + 12, y, x1 - 12, y + 32, fill="#F1F5F9", outline="#CBD5E1")
-            self.canvas.create_text(
-                x0 + 20, y + 16,
-                text=causale_txt, fill="#1E293B", font=("Segoe UI", 8),
-                width=sheet_w - 40, anchor=tk.W
-            )
-            y += 40
+            self.text.insert(tk.END, "Causale: ", "label")
+            self.text.insert(tk.END, f"{p['causale']}\n", "val")
 
-        # 4. Tabella Righe Beni / Servizi stile fattura
-        tbl_x0 = x0 + 12
-        tbl_x1 = x1 - 12
-        tbl_w = tbl_x1 - tbl_x0
+        self.text.insert(tk.END, " DETTAGLIO BENI / SERVIZI \n", "sec_hdr")
+        self.text.insert(tk.END, f"{'#':<3} {'DESCRIZIONE':<44} {'Q.TA':>7} {'PRZ.UN.':>12} {'IVA':>6} {'TOTALE':>13}\n", "tbl_hdr")
 
-        c_num = tbl_x0 + 24
-        c_tot = tbl_x1 - 76
-        c_iva = c_tot - 42
-        c_prz = c_iva - 72
-        c_qta = c_prz - 44
-
-        th_h = 26
-        self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + th_h, fill="#1E293B", outline="#1E293B")
-        self.canvas.create_text((tbl_x0 + c_num) / 2, y + 13, text="#", fill="#FFFFFF", font=("Segoe UI", 8, "bold"))
-        self.canvas.create_text(c_num + 6, y + 13, text="Descrizione", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.W)
-        self.canvas.create_text(c_prz - 6, y + 13, text="Q.tà", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
-        self.canvas.create_text(c_iva - 6, y + 13, text="Prezzo", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
-        self.canvas.create_text(c_tot - 6, y + 13, text="IVA", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
-        self.canvas.create_text(tbl_x1 - 8, y + 13, text="Totale", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
-        y += th_h
-
-        desc_w = max(80, c_qta - c_num - 10)
         if not p["righe"]:
-            self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + 30, fill="#FFFFFF", outline="#E2E8F0")
-            self.canvas.create_text((tbl_x0 + tbl_x1) / 2, y + 15, text="Nessuna riga di dettaglio", fill="#64748B", font=("Segoe UI", 8.5))
-            y += 30
+            self.text.insert(tk.END, "Nessuna riga di dettaglio presente nel documento.\n", "label")
         else:
             for idx, r in enumerate(p["righe"]):
-                desc_clean = (r["descrizione"] or "-").replace("\n", " ").strip()
-                chars_per_line = max(18, int(desc_w / 5.6))
-                est_lines = max(1, min(4, (len(desc_clean) + chars_per_line - 1) // chars_per_line))
-                row_h = max(24, est_lines * 14 + 8)
-                row_bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
-
-                self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + row_h, fill=row_bg, outline="#E2E8F0")
-                self.canvas.create_text((tbl_x0 + c_num) / 2, y + 12, text=str(r["num"]), fill="#64748B", font=("Segoe UI", 8))
-                self.canvas.create_text(
-                    c_num + 6, y + 5,
-                    text=desc_clean, fill="#0F172A", font=("Segoe UI", 8),
-                    width=desc_w, anchor=tk.NW
+                tag_r = "row_even" if idx % 2 == 0 else "row_odd"
+                desc_one = (r["descrizione"] or "-").replace("\r", " ").replace("\n", " ").strip()
+                qta_full = f"{r['quantita']} {r.get('unita', '')}".strip()
+                line_str = (
+                    f"{str(r['num']):<3} "
+                    f"{desc_one[:44]:<44} "
+                    f"{qta_full[:7]:>7} "
+                    f"{format_eur(r['prezzo_unitario']):>12} "
+                    f"{(str(r['aliquota_iva']) + '%')[:6]:>6} "
+                    f"{format_eur(r['prezzo_totale']):>13}\n"
                 )
-                self.canvas.create_text(c_prz - 6, y + 12, text=str(r["quantita"]), fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
-                self.canvas.create_text(c_iva - 6, y + 12, text=format_eur(r["prezzo_unitario"]), fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
-                self.canvas.create_text(c_tot - 6, y + 12, text=f"{r['aliquota_iva']}%", fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
-                self.canvas.create_text(tbl_x1 - 8, y + 12, text=format_eur(r["prezzo_totale"]), fill="#0F172A", font=("Segoe UI", 8, "bold"), anchor=tk.E)
-                y += row_h
+                self.text.insert(tk.END, line_str, tag_r)
+                if len(desc_one) > 44:
+                    self.text.insert(tk.END, f"    {desc_one[44:128]}\n", tag_r)
 
-        y += 14
+        self.text.insert(tk.END, "-" * 92 + "\n", "rule")
 
-        # 5. Sezione inferiore: Pagamento / Scadenze (sinistra) + Riepilogo Totali (destra)
-        tot_box_w = min(235, tbl_w * 0.52)
-        pay_box_w = tbl_w - tot_box_w - 10
-        tot_x0 = tbl_x1 - tot_box_w
-
-        ty = y
-        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 24, fill="#F8FAFC", outline="#CBD5E1")
-        self.canvas.create_text(tot_x0 + 8, ty + 12, text="Imponibile:", fill="#334155", font=("Segoe UI", 8.5), anchor=tk.W)
-        self.canvas.create_text(tbl_x1 - 8, ty + 12, text=format_eur(p["imponibile"]), fill="#0F172A", font=("Segoe UI", 8.5, "bold"), anchor=tk.E)
-        ty += 24
-
-        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 24, fill="#F8FAFC", outline="#CBD5E1")
-        self.canvas.create_text(tot_x0 + 8, ty + 12, text="Imposta IVA:", fill="#334155", font=("Segoe UI", 8.5), anchor=tk.W)
-        self.canvas.create_text(tbl_x1 - 8, ty + 12, text=format_eur(p["iva"]), fill="#0F172A", font=("Segoe UI", 8.5, "bold"), anchor=tk.E)
-        ty += 24
-
-        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 32, fill="#0F172A", outline="#0F172A")
-        self.canvas.create_text(tot_x0 + 8, ty + 16, text="TOTALE:", fill="#FFFFFF", font=("Segoe UI", 9.5, "bold"), anchor=tk.W)
-        self.canvas.create_text(tbl_x1 - 8, ty + 16, text=format_eur(p["totale"]), fill="#38BDF8", font=("Segoe UI", 10, "bold"), anchor=tk.E)
-        ty += 32
-
-        py = y
-        if pay_box_w >= 130:
-            pay_lines = []
-            for pg in p.get("pagamenti", []):
-                if pg.get("modalita"):
-                    pay_lines.append(f"Mod.: {pg['modalita']}")
-                if pg.get("scadenza"):
-                    pay_lines.append(f"Scadenza: {format_date_it(pg['scadenza'])}")
-                if pg.get("iban"):
-                    pay_lines.append(f"IBAN: {pg['iban']}")
-            if not pay_lines:
-                pay_lines = ["Pagamento non specificato"]
-            pay_h = max(80, len(pay_lines) * 14 + 26)
-            self.canvas.create_rectangle(tbl_x0, py, tbl_x0 + pay_box_w, py + pay_h, fill="#F8FAFC", outline="#CBD5E1")
-            self.canvas.create_text(tbl_x0 + 8, py + 11, text="PAGAMENTO & SCADENZE", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
-            self.canvas.create_text(
-                tbl_x0 + 8, py + 24,
-                text="\n".join(pay_lines[:4]), fill="#334155", font=("Segoe UI", 7.8),
-                width=pay_box_w - 16, anchor=tk.NW
+        if p.get("riepiloghi_iva"):
+            self.text.insert(tk.END, " RIEPILOGO IVA: ", "label")
+            iva_txt = "  |  ".join(
+                f"Aliq. {riep['aliquota']}%{(' (' + riep['natura'] + ')') if riep.get('natura') else ''}: "
+                f"Imp. {format_eur(riep['imponibile'])} / IVA {format_eur(riep['imposta'])}"
+                for riep in p["riepiloghi_iva"]
             )
-            py += pay_h
+            self.text.insert(tk.END, f"{iva_txt}\n", "val")
 
-        y = max(ty, py) + 16
-        self.canvas.coords(sheet_bg, x0, margin, x1, y)
-        self.canvas.configure(scrollregion=(0, 0, cw, y + margin))
+        if p.get("pagamenti"):
+            self.text.insert(tk.END, " PAGAMENTI & SCADENZE:\n", "label")
+            for pg in p["pagamenti"]:
+                parts_pg = []
+                if pg.get("modalita"):
+                    parts_pg.append(f"Modalità: {pg['modalita']}")
+                if pg.get("scadenza"):
+                    parts_pg.append(f"Scadenza: {format_date_it(pg['scadenza'])}")
+                if pg.get("importo"):
+                    parts_pg.append(f"Importo: {format_eur(pg['importo'])}")
+                if pg.get("iban"):
+                    parts_pg.append(f"IBAN: {pg['iban']}")
+                if pg.get("istituto"):
+                    parts_pg.append(f"Banca: {pg['istituto']}")
+                self.text.insert(tk.END, "   • " + "  ·  ".join(parts_pg) + "\n", "mono")
+
+        if p.get("allegati"):
+            att_names = ", ".join(f"{a['nome']} ({a['formato'] or 'file'})" for a in p["allegati"])
+            self.text.insert(tk.END, " ALLEGATI INTERNI: ", "label")
+            self.text.insert(tk.END, f"{att_names}\n", "val")
+
+        self.text.insert(
+            tk.END,
+            f"\n Imponibile: {format_eur(p['imponibile'])}     ·     Imposta IVA: {format_eur(p['iva'])}\n",
+            "total_line",
+        )
+        self.text.insert(
+            tk.END,
+            f" TOTALE DOCUMENTO:  {format_eur(p['totale'])} \n",
+            "grand_total",
+        )
+
+        self.text.yview_moveto(0.0)
+        self.text.configure(state=tk.DISABLED)
 
 
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.3")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
