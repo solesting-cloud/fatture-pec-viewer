@@ -598,6 +598,7 @@ class FattureApp(tk.Tk):
         self.btn_attachment.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="📂 Mostra File", command=self.reveal_archived_file).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="🗑️ Elimina", command=self.delete_selected).pack(side=tk.RIGHT)
+        ttk.Button(action_bar, text="🔄 Esci per Aggiornare", command=self.exit_for_update).pack(side=tk.RIGHT, padx=(0, 6))
 
         status_bar = ttk.Frame(self, padding=(10, 4))
         status_bar.pack(fill=tk.X)
@@ -1055,6 +1056,20 @@ class FattureApp(tk.Tk):
         self.refresh_suppliers()
         self.refresh_list()
         self.status_lbl.config(text="Fattura eliminata.")
+
+    def exit_for_update(self):
+        """Chiude eventuali file temporanei e l'app così il .exe si sblocca per l'aggiornamento."""
+        if self._preview_tmp_path and os.path.exists(self._preview_tmp_path):
+            try:
+                os.remove(self._preview_tmp_path)
+            except OSError:
+                pass
+        try:
+            if sys.platform == "win32":
+                os.startfile(BASE_DIR)
+        except OSError:
+            pass
+        self.destroy()
 
     def export_csv(self):
         rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code(), self.supplier_var.get())
