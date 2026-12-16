@@ -1100,6 +1100,8 @@ class FattureApp(tk.Tk):
 
         cols = ("id", "stato", "data", "numero", "fornitore", "formato", "allegato", "imponibile", "iva", "totale")
         self.tree = ttk.Treeview(left_frame, columns=cols, show="headings", selectmode="browse")
+        self.tree.tag_configure("new_invoice", font=("Segoe UI", 9, "bold"), foreground="#0F172A", background="#EFF6FF")
+        self.tree.tag_configure("seen_invoice", font=("Segoe UI", 9, "normal"), foreground="#475569", background="#FFFFFF")
 
         headings = {
             "id": ("ID", 40, tk.CENTER),
@@ -1124,6 +1126,7 @@ class FattureApp(tk.Tk):
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         y_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self.on_select_invoice)
+        self.tree.bind("<space>", self._on_space_mark_seen)
 
         # --- PANNELLO DESTRO: Anteprima Fattura (in primo piano) + Dettaglio Righe ---
         right_frame = ttk.LabelFrame(paned, text=" Anteprima Fattura & Dettaglio Righe ", padding=8)
@@ -1345,7 +1348,37 @@ class FattureApp(tk.Tk):
         if self.supplier_var.get() not in suppliers:
             self.supplier_var.set("Tutti")
 
-    def refresh_list(self):
+    def _on_space_mark_seen(self, event=None):
+        """Premendo la barra spaziatrice sulla fattura selezionata la segna come vista."""
+        sel = self.tree.selection()
+        if not sel:
+            return "break"
+        fid = int(self.tree.item(sel[0], "values")[0])
+        row = self.db.get_by_id(fid)
+        if not row:
+            return "break"
+        curr_seen = bool(row[17]) if len(row) > 17 else False
+        if not curr_seen:
+            self.db.set_seen_status(fid, 1)
+            self._sync_seen_button_label(fid)
+            self.refresh_list(preserve_fid=fid)
+            self.status_lbl.config(text="Fattura segnata come vista (barra spaziatrice).")
+        else:
+            # Se era già vista e si ripreme spazio, la riapre come nuova da visionare
+            self.db.set_seen_status(fid, 0)
+            self._sync_seen_button_label(fid)
+            self.refresh_list(preserve_fid=fid)
+            self.status_lbl.config(text="Fattura reimpostata come nuova da visionare (barra spaziatrice).")
+        return "break"
+
+    def refresh_list(self, preserve_fid: int | None = None):
+        if preserve_fid is None:
+            sel = self.tree.selection()
+            if sel:
+                try:
+                    preserve_fid = int(self.tree.item(sel[0], "values")[0])
+                except Exception:
+                    preserve_fid = None
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -1362,9 +1395,10 @@ class FattureApp(tk.Tk):
             tot_iva += iva or 0.0
             tot_gen += tot or 0.0
             is_seen = bool(r[12]) if len(r) > 12 else False
+            row_tags = ("seen_invoice",) if is_seen else ("new_invoice",)
             self.tree.insert("", tk.END, values=(
                 fid,
-                "✔ Vista" if is_seen else "NUOVA",
+                "✔ Vista" if is_seen else "● NUOVA",
                 data_doc,
                 num,
                 forn,
@@ -1373,7 +1407,18 @@ class FattureApp(tk.Tk):
                 format_eur(imp),
                 format_eur(iva),
                 format_eur(tot),
-            ))
+            ), tags=row_tags)
+
+        if preserve_fid is not None:
+            for iid in self.tree.get_children(""):
+                try:
+                    if int(self.tree.item(iid, "values")[0]) == preserve_fid:
+                        self.tree.selection_set(iid)
+                        self.tree.focus(iid)
+                        self.tree.see(iid)
+                        break
+                except Exception:
+                    pass
 
         self.totals_lbl.config(
             text=f"Fatture: {len(rows)} | Imponibile: {format_eur(tot_imp)} | IVA: {format_eur(tot_iva)} | Totale: {format_eur(tot_gen)}"
@@ -1619,7 +1664,7 @@ class FattureApp(tk.Tk):
         row = self.db.get_by_id(fid)
         if not row or not hasattr(self, "btn_toggle_seen"):
             return
-        is_seen = bool(row[16]) if len(row) > 16 else False
+        is_seen = bool(row[17]) if len(row) > 17 else False
         self.btn_toggle_seen.config(
             state=tk.NORMAL,
             text="↩ Segna Nuova" if is_seen else "✅ Segna Vista",
@@ -1634,11 +1679,11 @@ class FattureApp(tk.Tk):
         row = self.db.get_by_id(fid)
         if not row:
             return
-        curr_seen = bool(row[16]) if len(row) > 16 else False
+        curr_seen = bool(row[17]) if len(row) > 17 else False
         new_seen = 0 if curr_seen else 1
         self.db.set_seen_status(fid, new_seen)
         self._sync_seen_button_label(fid)
-        self.refresh_list()
+        self.refresh_list(preserve_fid=fid)
         self.status_lbl.config(text="Fattura segnata come già vista." if new_seen else "Fattura segnata come nuova da visionare.")
 
     def delete_selected(self):
