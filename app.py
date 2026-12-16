@@ -787,7 +787,7 @@ class InvoiceSheetCanvas(tk.Frame):
         self.text.tag_configure("banner_sub", background="#1E293B", foreground="#E2E8F0", font=("Segoe UI", 9), spacing1=2, spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
         self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 9), spacing1=4, spacing3=6, lmargin1=8, lmargin2=8, rmargin=8)
         self.text.tag_configure("sec_hdr", background="#F1F5F9", foreground="#0F172A", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=4, lmargin1=6, lmargin2=6)
-        self.text.tag_configure("label", foreground="#475569", font=("Segoe UI", 8.5, "bold"))
+        self.text.tag_configure("label", foreground="#475569", font=("Segoe UI", 9, "bold"))
         self.text.tag_configure("val", foreground="#0F172A", font=("Segoe UI", 9))
         self.text.tag_configure("val_bold", foreground="#0F172A", font=("Segoe UI", 9, "bold"))
         self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 9))
@@ -949,7 +949,7 @@ class InvoiceSheetCanvas(tk.Frame):
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.2")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.3")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
