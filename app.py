@@ -664,11 +664,18 @@ class DatabaseManager:
             cols_info = [r[1] for r in conn.execute("PRAGMA table_info(fatture)").fetchall()]
             if "has_attachment" not in cols_info:
                 conn.execute("ALTER TABLE fatture ADD COLUMN has_attachment INTEGER DEFAULT 0")
+            if "is_seen" not in cols_info:
+                conn.execute("ALTER TABLE fatture ADD COLUMN is_seen INTEGER DEFAULT 0")
             conn.commit()
 
     def set_has_attachment(self, fid: int, has_att: int):
         with self._connect() as conn:
             conn.execute("UPDATE fatture SET has_attachment = ? WHERE id = ?", (1 if has_att else 0, fid))
+            conn.commit()
+
+    def set_seen_status(self, fid: int, seen: int):
+        with self._connect() as conn:
+            conn.execute("UPDATE fatture SET is_seen = ? WHERE id = ?", (1 if seen else 0, fid))
             conn.commit()
 
     def exists_hash(self, file_hash: str) -> bool:
@@ -712,9 +719,10 @@ class DatabaseManager:
         format_filter: str = "Tutti",
         min_amount: float | None = None,
         max_amount: float | None = None,
+        seen_filter: str = "Tutti",
     ):
         sql = """
-            SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale, COALESCE(has_attachment, 0)
+            SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale, COALESCE(has_attachment, 0), COALESCE(is_seen, 0)
             FROM fatture
             WHERE 1=1
         """
@@ -741,6 +749,10 @@ class DatabaseManager:
         if max_amount is not None:
             sql += " AND totale <= ?"
             params.append(max_amount)
+        if seen_filter == "Nuove":
+            sql += " AND COALESCE(is_seen, 0) = 0"
+        elif seen_filter == "Viste":
+            sql += " AND COALESCE(is_seen, 0) = 1"
 
         sql += " ORDER BY data DESC, id DESC"
         with self._connect() as conn:
@@ -1051,6 +1063,18 @@ class FattureApp(tk.Tk):
         self.format_combo.pack(side=tk.LEFT, padx=(0, 8))
         self.format_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
+        ttk.Label(filter_bar, text="Stato:").pack(side=tk.LEFT, padx=(0, 3))
+        self.seen_var = tk.StringVar(value="Tutti")
+        self.seen_combo = ttk.Combobox(
+            filter_bar,
+            textvariable=self.seen_var,
+            values=["Tutti", "Nuove", "Viste"],
+            state="readonly",
+            width=9,
+        )
+        self.seen_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.seen_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
+
         ttk.Label(filter_bar, text="Totale € da:").pack(side=tk.LEFT, padx=(0, 3))
         self.min_amt_var = tk.StringVar()
         self.min_amt_var.trace_add("write", lambda *args: self.refresh_list())
@@ -1074,19 +1098,20 @@ class FattureApp(tk.Tk):
         left_frame = ttk.Frame(paned)
         paned.add(left_frame, weight=3)
 
-        cols = ("id", "data", "numero", "fornitore", "formato", "allegato", "imponibile", "iva", "totale")
+        cols = ("id", "stato", "data", "numero", "fornitore", "formato", "allegato", "imponibile", "iva", "totale")
         self.tree = ttk.Treeview(left_frame, columns=cols, show="headings", selectmode="browse")
 
         headings = {
             "id": ("ID", 40, tk.CENTER),
+            "stato": ("Stato", 66, tk.CENTER),
             "data": ("Data", 86, tk.CENTER),
-            "numero": ("Numero", 105, tk.W),
-            "fornitore": ("Fornitore", 205, tk.W),
-            "formato": ("Tipo", 66, tk.CENTER),
-            "allegato": ("All.", 44, tk.CENTER),
-            "imponibile": ("Imponibile", 92, tk.E),
-            "iva": ("IVA", 78, tk.E),
-            "totale": ("Totale", 98, tk.E),
+            "numero": ("Numero", 102, tk.W),
+            "fornitore": ("Fornitore", 190, tk.W),
+            "formato": ("Tipo", 64, tk.CENTER),
+            "allegato": ("All.", 42, tk.CENTER),
+            "imponibile": ("Imponibile", 90, tk.E),
+            "iva": ("IVA", 76, tk.E),
+            "totale": ("Totale", 96, tk.E),
         }
         for col, (text, width, anchor) in headings.items():
             self.tree.heading(col, text=text, command=lambda c=col: self.sort_by_column(c))
@@ -1146,6 +1171,8 @@ class FattureApp(tk.Tk):
         self.btn_attachment.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="📂 Mostra File", command=self.reveal_archived_file).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="🗑️ Elimina", command=self.delete_selected).pack(side=tk.RIGHT)
+        self.btn_toggle_seen = ttk.Button(action_bar, text="✅ Segna Vista", command=self.toggle_seen_selected, state=tk.DISABLED)
+        self.btn_toggle_seen.pack(side=tk.RIGHT, padx=(0, 6))
         ttk.Button(action_bar, text="🔄 Aggiorna Ora", command=self.launch_external_updater).pack(side=tk.RIGHT, padx=(0, 6))
 
         status_bar = ttk.Frame(self, padding=(10, 4))
@@ -1190,6 +1217,7 @@ class FattureApp(tk.Tk):
         min_amt = self._parse_amount_input(self.min_amt_var.get()) if hasattr(self, "min_amt_var") else None
         max_amt = self._parse_amount_input(self.max_amt_var.get()) if hasattr(self, "max_amt_var") else None
 
+        seen_val = self.seen_var.get() if hasattr(self, "seen_var") else "Tutti"
         rows = list(self.db.query_fatture(
             self.search_var.get(),
             self.year_var.get(),
@@ -1198,9 +1226,11 @@ class FattureApp(tk.Tk):
             format_val,
             min_amt,
             max_amt,
+            seen_val,
         ))
         col_to_row_idx = {
             "id": 0,
+            "stato": 12,
             "data": 1,
             "numero": 2,
             "fornitore": 3,
@@ -1242,6 +1272,7 @@ class FattureApp(tk.Tk):
     def _update_heading_arrows(self):
         base_labels = {
             "id": "ID",
+            "stato": "Stato",
             "data": "Data",
             "numero": "Numero",
             "fornitore": "Fornitore",
@@ -1296,6 +1327,7 @@ class FattureApp(tk.Tk):
         self.month_var.set("Tutti")
         self.supplier_var.set("Tutti")
         self.format_var.set("Tutti")
+        self.seen_var.set("Tutti")
         self.min_amt_var.set("")
         self.max_amt_var.set("")
         self.search_var.set("")
@@ -1329,8 +1361,10 @@ class FattureApp(tk.Tk):
             tot_imp += imp or 0.0
             tot_iva += iva or 0.0
             tot_gen += tot or 0.0
+            is_seen = bool(r[12]) if len(r) > 12 else False
             self.tree.insert("", tk.END, values=(
                 fid,
+                "✔ Vista" if is_seen else "NUOVA",
                 data_doc,
                 num,
                 forn,
@@ -1525,9 +1559,10 @@ class FattureApp(tk.Tk):
             has_att_now = 1 if parsed["allegati"] else 0
             self.db.set_has_attachment(fid, has_att_now)
             cur_vals = list(self.tree.item(sel[0], "values"))
-            if len(cur_vals) >= 9:
-                cur_vals[5] = "✔" if has_att_now else ""
+            if len(cur_vals) >= 10:
+                cur_vals[6] = "✔" if has_att_now else ""
                 self.tree.item(sel[0], values=tuple(cur_vals))
+            self._sync_seen_button_label(fid)
 
             if parsed["allegati"]:
                 self.btn_attachment.config(state=tk.NORMAL, text=f"📎 Estrai Allegato ({len(parsed['allegati'])})")
@@ -1579,6 +1614,32 @@ class FattureApp(tk.Tk):
             os.startfile(ARCHIVE_ROOT)
         else:
             webbrowser.open(ARCHIVE_ROOT)
+
+    def _sync_seen_button_label(self, fid: int):
+        row = self.db.get_by_id(fid)
+        if not row or not hasattr(self, "btn_toggle_seen"):
+            return
+        is_seen = bool(row[16]) if len(row) > 16 else False
+        self.btn_toggle_seen.config(
+            state=tk.NORMAL,
+            text="↩ Segna Nuova" if is_seen else "✅ Segna Vista",
+        )
+
+    def toggle_seen_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showwarning("Nessuna selezione", "Seleziona prima una fattura dall'elenco.")
+            return
+        fid = int(self.tree.item(sel[0], "values")[0])
+        row = self.db.get_by_id(fid)
+        if not row:
+            return
+        curr_seen = bool(row[16]) if len(row) > 16 else False
+        new_seen = 0 if curr_seen else 1
+        self.db.set_seen_status(fid, new_seen)
+        self._sync_seen_button_label(fid)
+        self.refresh_list()
+        self.status_lbl.config(text="Fattura segnata come già vista." if new_seen else "Fattura segnata come nuova da visionare.")
 
     def delete_selected(self):
         sel = self.tree.selection()
