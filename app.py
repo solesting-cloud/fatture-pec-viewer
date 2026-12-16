@@ -48,6 +48,22 @@ MESI_IT = {
     "12": "12_Dicembre",
 }
 
+MESI_FILTRO = [
+    ("Tutti", "Tutti"),
+    ("01", "01 - Gennaio"),
+    ("02", "02 - Febbraio"),
+    ("03", "03 - Marzo"),
+    ("04", "04 - Aprile"),
+    ("05", "05 - Maggio"),
+    ("06", "06 - Giugno"),
+    ("07", "07 - Luglio"),
+    ("08", "08 - Agosto"),
+    ("09", "09 - Settembre"),
+    ("10", "10 - Ottobre"),
+    ("11", "11 - Novembre"),
+    ("12", "12 - Dicembre"),
+]
+
 
 def sanitize_filename(name: str, max_len: int = 60) -> str:
     if not name:
@@ -236,6 +252,78 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
     }
 
 
+def build_invoice_html(parsed: dict, compact: bool = False) -> str:
+    """Genera l'HTML leggibile/stampabile della fattura (completo o compatto per anteprima)."""
+    rows_html = ""
+    for r in parsed["righe"]:
+        rows_html += f"""
+        <tr>
+            <td style="text-align:center">{r['num']}</td>
+            <td>{r['descrizione']}</td>
+            <td style="text-align:right">{r['quantita']}</td>
+            <td style="text-align:right">{format_eur(r['prezzo_unitario'])}</td>
+            <td style="text-align:right">{r['aliquota_iva']}%</td>
+            <td style="text-align:right"><b>{format_eur(r['prezzo_totale'])}</b></td>
+        </tr>
+        """
+
+    if not rows_html:
+        rows_html = '<tr><td colspan="6" style="text-align:center;color:#666;">Nessuna riga di dettaglio presente</td></tr>'
+
+    pad = "12px" if compact else "28px"
+    title_sz = "16px" if compact else "20px"
+    tbl_sz = "11.5px" if compact else "13px"
+    print_btn = "" if compact else '<button class="no-print" onclick="window.print()" style="padding:8px 14px;margin-bottom:14px;cursor:pointer;">🖨️ Stampa / Salva come PDF</button>'
+
+    return f"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Fattura {parsed['numero']} - {parsed['fornitore']}</title>
+<style>
+  body {{ font-family: "Segoe UI", Arial, sans-serif; margin: {pad}; color: #1E293B; background: #FFFFFF; }}
+  .box {{ border: 1px solid #CBD5E1; padding: 12px 14px; border-radius: 8px; margin-bottom: 12px; background: #F8FAFC; }}
+  h1 {{ margin: 0 0 6px 0; font-size: {title_sz}; color: #0F172A; }}
+  .meta {{ font-size: {tbl_sz}; line-height: 1.45; color: #334155; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 8px; font-size: {tbl_sz}; }}
+  th, td {{ border: 1px solid #CBD5E1; padding: 6px 8px; }}
+  th {{ background: #E2E8F0; color: #0F172A; text-align: left; }}
+  .totals {{ margin-top: 12px; margin-left: auto; width: 280px; }}
+  .totals td {{ background: #F8FAFC; }}
+  .grand td {{ background: #ECFDF5; color: #065F46; font-size: 13px; }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style>
+</head>
+<body>
+  {print_btn}
+  <div class="box">
+    <h1>{parsed['fornitore']}</h1>
+    <div class="meta"><b>P.IVA / CF:</b> {parsed['piva'] or '-'} &nbsp;|&nbsp; <b>Formato:</b> {parsed['formato']}</div>
+    <div class="meta"><b>Documento:</b> {parsed['tipo_doc']} N° {parsed['numero']} del <b>{parsed['data']}</b></div>
+    <div class="meta"><b>Causale:</b> {parsed['causale'] or '-'}</div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="text-align:center;width:36px;">#</th>
+        <th>Descrizione</th>
+        <th style="text-align:right;width:54px;">Q.tà</th>
+        <th style="text-align:right;width:86px;">Prezzo</th>
+        <th style="text-align:right;width:54px;">IVA</th>
+        <th style="text-align:right;width:90px;">Totale</th>
+      </tr>
+    </thead>
+    <tbody>{rows_html}</tbody>
+  </table>
+  <table class="totals">
+    <tr><td><b>Imponibile</b></td><td style="text-align:right">{format_eur(parsed['imponibile'])}</td></tr>
+    <tr><td><b>Imposta IVA</b></td><td style="text-align:right">{format_eur(parsed['iva'])}</td></tr>
+    <tr class="grand"><td><b>TOTALE</b></td><td style="text-align:right"><b>{format_eur(parsed['totale'])}</b></td></tr>
+  </table>
+</body>
+</html>"""
+
+
 class DatabaseManager:
     def __init__(self, db_path: str):
         self.db_path = db_path
@@ -299,7 +387,7 @@ class DatabaseManager:
             ))
             conn.commit()
 
-    def query_fatture(self, search_text: str = "", year_filter: str = "Tutti"):
+    def query_fatture(self, search_text: str = "", year_filter: str = "Tutti", month_filter: str = "Tutti"):
         sql = """
             SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale
             FROM fatture
@@ -313,6 +401,9 @@ class DatabaseManager:
         if year_filter and year_filter != "Tutti":
             sql += " AND substr(data, 1, 4) = ?"
             params.append(year_filter)
+        if month_filter and month_filter != "Tutti":
+            sql += " AND substr(data, 6, 2) = ?"
+            params.append(month_filter)
 
         sql += " ORDER BY data DESC, id DESC"
         with self._connect() as conn:
@@ -321,7 +412,7 @@ class DatabaseManager:
     def get_years(self):
         with self._connect() as conn:
             rows = conn.execute("SELECT DISTINCT substr(data, 1, 4) FROM fatture ORDER BY 1 DESC").fetchall()
-            return [r[0] for r in rows if r[0]]
+            return [r[0] for r in rows if r[0] and len(r[0]) == 4]
 
     def get_by_id(self, fid: int):
         with self._connect() as conn:
@@ -337,13 +428,14 @@ class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Gestore & Archivio Fatture Elettroniche PEC")
-        self.geometry("1220x740")
-        self.minsize(1020, 640)
+        self.geometry("1280x760")
+        self.minsize(1060, 640)
 
         os.makedirs(ARCHIVE_ROOT, exist_ok=True)
         self.db = DatabaseManager(DB_PATH)
         self.current_parsed = None
         self.current_archive_path = None
+        self._preview_tmp_path = None
 
         self._setup_styles()
         self._build_ui()
@@ -369,18 +461,31 @@ class FattureApp(tk.Tk):
         ttk.Button(toolbar, text="📥 Importa File (XML / P7M / EML)", command=self.import_files).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(toolbar, text="📁 Importa Cartella", command=self.import_folder).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(toolbar, text="📊 Esporta Elenco CSV", command=self.export_csv).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(toolbar, text="🗂️ Apri Cartella Archivio", command=self.open_archive_root).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Button(toolbar, text="🗂️ Apri Cartella Archivio", command=self.open_archive_root).pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(toolbar, text="Anno:").pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Label(toolbar, text="Anno:").pack(side=tk.LEFT, padx=(2, 4))
         self.year_var = tk.StringVar(value="Tutti")
         self.year_combo = ttk.Combobox(toolbar, textvariable=self.year_var, state="readonly", width=8)
-        self.year_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self.year_combo.pack(side=tk.LEFT, padx=(0, 8))
         self.year_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
+
+        ttk.Label(toolbar, text="Mese:").pack(side=tk.LEFT, padx=(2, 4))
+        self.month_label_to_code = {label: code for code, label in MESI_FILTRO}
+        self.month_var = tk.StringVar(value="Tutti")
+        self.month_combo = ttk.Combobox(
+            toolbar,
+            textvariable=self.month_var,
+            values=[label for _, label in MESI_FILTRO],
+            state="readonly",
+            width=15,
+        )
+        self.month_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self.month_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
         ttk.Label(toolbar, text="Cerca:").pack(side=tk.LEFT, padx=(0, 4))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *args: self.refresh_list())
-        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=28)
+        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=22)
         search_entry.pack(side=tk.LEFT, padx=(0, 6))
 
         ttk.Button(toolbar, text="Pulisci", command=self.clear_filters).pack(side=tk.LEFT)
@@ -415,19 +520,26 @@ class FattureApp(tk.Tk):
         y_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self.on_select_invoice)
 
-        right_frame = ttk.LabelFrame(paned, text=" Dettaglio Fattura Selezionata ", padding=10)
+        # --- PANNELLO DESTRO: Righe Beni / Servizi + Anteprima Stampabile Integrata ---
+        right_frame = ttk.LabelFrame(paned, text=" Righe Beni / Servizi & Anteprima Stampabile ", padding=10)
         paned.add(right_frame, weight=2)
 
-        self.info_text = tk.Text(right_frame, height=9, wrap=tk.WORD, font=("Segoe UI", 9), bg="#F8F9FA", relief=tk.FLAT, padx=8, pady=6)
-        self.info_text.pack(fill=tk.X, pady=(0, 8))
+        self.info_text = tk.Text(right_frame, height=6, wrap=tk.WORD, font=("Segoe UI", 9), bg="#F8F9FA", relief=tk.FLAT, padx=8, pady=5)
+        self.info_text.pack(fill=tk.X, pady=(0, 6))
         self.info_text.configure(state=tk.DISABLED)
 
-        ttk.Label(right_frame, text="Righe Beni / Servizi:", font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, pady=(0, 4))
+        right_notebook = ttk.Notebook(right_frame)
+        right_notebook.pack(fill=tk.BOTH, expand=True)
+
+        # Tab 1: Righe Beni / Servizi (aperta in primo piano al click su una fattura)
+        lines_tab = ttk.Frame(right_notebook, padding=(4, 6))
+        right_notebook.add(lines_tab, text=" Righe Beni / Servizi ")
+
         line_cols = ("num", "descrizione", "qta", "prezzo", "iva", "totale")
-        self.lines_tree = ttk.Treeview(right_frame, columns=line_cols, show="headings", height=10)
+        self.lines_tree = ttk.Treeview(lines_tab, columns=line_cols, show="headings", height=9)
         line_headings = {
             "num": ("#", 35, tk.CENTER),
-            "descrizione": ("Descrizione", 230, tk.W),
+            "descrizione": ("Descrizione", 220, tk.W),
             "qta": ("Q.tà", 55, tk.E),
             "prezzo": ("Prezzo Un.", 80, tk.E),
             "iva": ("IVA %", 55, tk.E),
@@ -437,18 +549,30 @@ class FattureApp(tk.Tk):
             self.lines_tree.heading(col, text=text)
             self.lines_tree.column(col, width=width, anchor=anchor)
 
-        lines_scroll = ttk.Scrollbar(right_frame, orient=tk.VERTICAL, command=self.lines_tree.yview)
+        lines_scroll = ttk.Scrollbar(lines_tab, orient=tk.VERTICAL, command=self.lines_tree.yview)
         self.lines_tree.configure(yscrollcommand=lines_scroll.set)
+        self.lines_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        lines_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        lines_box = ttk.Frame(right_frame)
-        lines_box.pack(fill=tk.BOTH, expand=True)
-        self.lines_tree.pack(in_=lines_box, side=tk.LEFT, fill=tk.BOTH, expand=True)
-        lines_scroll.pack(in_=lines_box, side=tk.RIGHT, fill=tk.Y)
+        # Tab 2: Anteprima Stampabile diretta nel pannello destro
+        preview_tab = ttk.Frame(right_notebook, padding=(4, 6))
+        right_notebook.add(preview_tab, text=" Anteprima Stampabile ")
+
+        prev_bar = ttk.Frame(preview_tab)
+        prev_bar.pack(fill=tk.X, pady=(0, 4))
+        ttk.Button(prev_bar, text="🌐 Apri nel Browser / Stampa PDF", command=self.open_printable_html).pack(side=tk.LEFT)
+
+        self.preview_text = tk.Text(preview_tab, wrap=tk.WORD, font=("Consolas", 9), bg="#FFFFFF", fg="#0F172A", relief=tk.SOLID, borderwidth=1, padx=10, pady=8)
+        prev_scroll = ttk.Scrollbar(preview_tab, orient=tk.VERTICAL, command=self.preview_text.yview)
+        self.preview_text.configure(yscrollcommand=prev_scroll.set)
+        self.preview_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        prev_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.preview_text.configure(state=tk.DISABLED)
 
         action_bar = ttk.Frame(right_frame)
-        action_bar.pack(fill=tk.X, pady=(10, 0))
+        action_bar.pack(fill=tk.X, pady=(8, 0))
 
-        ttk.Button(action_bar, text="🌐 Apri Vista Stampabile (Browser/PDF)", command=self.open_printable_html).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(action_bar, text="🖨️ Apri Vista Stampabile", command=self.open_printable_html).pack(side=tk.LEFT, padx=(0, 6))
         self.btn_attachment = ttk.Button(action_bar, text="📎 Estrai Allegato PDF", command=self.extract_embedded_attachment, state=tk.DISABLED)
         self.btn_attachment.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="📂 Mostra File", command=self.reveal_archived_file).pack(side=tk.LEFT, padx=(0, 6))
@@ -463,8 +587,12 @@ class FattureApp(tk.Tk):
         self.totals_lbl = ttk.Label(status_bar, text="Fatture: 0 | Imponibile: 0,00 € | IVA: 0,00 € | Totale: 0,00 €", style="Total.TLabel")
         self.totals_lbl.pack(side=tk.RIGHT)
 
+    def _selected_month_code(self) -> str:
+        return self.month_label_to_code.get(self.month_var.get(), "Tutti")
+
     def clear_filters(self):
         self.year_var.set("Tutti")
+        self.month_var.set("Tutti")
         self.search_var.set("")
         self.refresh_list()
 
@@ -478,7 +606,7 @@ class FattureApp(tk.Tk):
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get())
+        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code())
         tot_imp = 0.0
         tot_iva = 0.0
         tot_gen = 0.0
@@ -629,6 +757,45 @@ class FattureApp(tk.Tk):
             f"Nuove fatture archiviate: {tot_ok}\nGià presenti (ignorate): {tot_dup}\nFile non validi/errori: {tot_err}",
         )
 
+    def _update_right_preview_text(self, parsed: dict):
+        lines = [
+            "==========================================================",
+            f"FATTURA {parsed['tipo_doc']} N° {parsed['numero']} DEL {parsed['data']}",
+            f"FORNITORE: {parsed['fornitore']} (P.IVA/CF: {parsed['piva'] or '-'})",
+            f"CAUSALE:   {parsed['causale'] or '-'}",
+            "==========================================================",
+            f"{'#':<3} {'DESCRIZIONE':<28} {'Q.TA':>5} {'TOTALE':>11}",
+            "----------------------------------------------------------",
+        ]
+        for r in parsed["righe"]:
+            desc = (r["descrizione"] or "").replace("\n", " ")[:28]
+            lines.append(
+                f"{str(r['num']):<3} {desc:<28} {str(r['quantita']):>5} {format_eur(r['prezzo_totale']):>11}"
+            )
+        lines.extend([
+            "----------------------------------------------------------",
+            f"Imponibile:  {format_eur(parsed['imponibile'])}",
+            f"IVA:         {format_eur(parsed['iva'])}",
+            f"TOTALE:      {format_eur(parsed['totale'])}",
+            "==========================================================",
+        ])
+        self.preview_text.configure(state=tk.NORMAL)
+        self.preview_text.delete("1.0", tk.END)
+        self.preview_text.insert("1.0", "\n".join(lines))
+        self.preview_text.configure(state=tk.DISABLED)
+
+    def _write_temp_preview_html(self, parsed: dict) -> str:
+        if self._preview_tmp_path and os.path.exists(self._preview_tmp_path):
+            try:
+                os.remove(self._preview_tmp_path)
+            except OSError:
+                pass
+        tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".html", encoding="utf-8")
+        tmp.write(build_invoice_html(parsed, compact=True))
+        tmp.close()
+        self._preview_tmp_path = tmp.name
+        return tmp.name
+
     def on_select_invoice(self, event=None):
         sel = self.tree.selection()
         if not sel:
@@ -662,8 +829,7 @@ class FattureApp(tk.Tk):
                 f"FORNITORE: {parsed['fornitore']}   (P.IVA / CF: {parsed['piva']})\n"
                 f"DOCUMENTO: {parsed['tipo_doc']} N° {parsed['numero']} del {parsed['data']}   [{parsed['formato']}]\n"
                 f"IMPORTI:   Imponibile {format_eur(parsed['imponibile'])}  |  IVA {format_eur(parsed['iva'])}  |  TOTALE {format_eur(parsed['totale'])}\n"
-                f"CAUSALE:   {parsed['causale'] or '-'}\n"
-                f"ARCHIVIO:  {rel_path}"
+                f"CAUSALE:   {parsed['causale'] or '-'}   |   ARCHIVIO: {rel_path}"
             )
             self._set_info_text(info)
 
@@ -676,6 +842,9 @@ class FattureApp(tk.Tk):
                     f"{line['aliquota_iva']}%",
                     format_eur(line["prezzo_totale"]),
                 ))
+
+            self._update_right_preview_text(parsed)
+            self._write_temp_preview_html(parsed)
 
             if parsed["allegati"]:
                 self.btn_attachment.config(state=tk.NORMAL, text=f"📎 Estrai Allegato ({len(parsed['allegati'])})")
@@ -698,60 +867,8 @@ class FattureApp(tk.Tk):
             messagebox.showwarning("Nessuna selezione", "Seleziona prima una fattura dall'elenco.")
             return
 
-        p = self.current_parsed
-        rows_html = ""
-        for r in p["righe"]:
-            rows_html += f"""
-            <tr>
-                <td style="text-align:center">{r['num']}</td>
-                <td>{r['descrizione']}</td>
-                <td style="text-align:right">{r['quantita']}</td>
-                <td style="text-align:right">{format_eur(r['prezzo_unitario'])}</td>
-                <td style="text-align:right">{r['aliquota_iva']}%</td>
-                <td style="text-align:right"><b>{format_eur(r['prezzo_totale'])}</b></td>
-            </tr>
-            """
-
-        html = f"""<!DOCTYPE html>
-<html lang="it">
-<head>
-<meta charset="utf-8">
-<title>Fattura {p['numero']} - {p['fornitore']}</title>
-<style>
-  body {{ font-family: Arial, sans-serif; margin: 30px; color: #222; }}
-  .box {{ border: 1px solid #ccc; padding: 16px; border-radius: 6px; margin-bottom: 18px; background: #fafafa; }}
-  h1 {{ margin: 0 0 8px 0; font-size: 20px; }}
-  table {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
-  th, td {{ border: 1px solid #ccc; padding: 8px; }}
-  th {{ background: #eee; }}
-  .totals {{ margin-top: 20px; float: right; width: 320px; }}
-  @media print {{ .no-print {{ display: none; }} }}
-</style>
-</head>
-<body>
-  <button class="no-print" onclick="window.print()" style="padding:8px 14px;margin-bottom:14px;cursor:pointer;">🖨️ Stampa / Salva come PDF</button>
-  <div class="box">
-    <h1>{p['fornitore']}</h1>
-    <div><b>P.IVA / Codice Fiscale:</b> {p['piva']}</div>
-    <div><b>Tipo Documento:</b> {p['tipo_doc']} &nbsp;|&nbsp; <b>Numero:</b> {p['numero']} &nbsp;|&nbsp; <b>Data:</b> {p['data']}</div>
-    <div><b>Causale:</b> {p['causale'] or '-'}</div>
-  </div>
-  <table>
-    <thead>
-      <tr><th>#</th><th>Descrizione</th><th>Q.tà</th><th>Prezzo Un.</th><th>IVA</th><th>Totale</th></tr>
-    </thead>
-    <tbody>{rows_html}</tbody>
-  </table>
-  <table class="totals">
-    <tr><td><b>Imponibile</b></td><td style="text-align:right">{format_eur(p['imponibile'])}</td></tr>
-    <tr><td><b>Imposta IVA</b></td><td style="text-align:right">{format_eur(p['iva'])}</td></tr>
-    <tr><td><b>TOTALE DOCUMENTO</b></td><td style="text-align:right;font-size:15px;"><b>{format_eur(p['totale'])}</b></td></tr>
-  </table>
-</body>
-</html>"""
-
         tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".html", encoding="utf-8")
-        tmp.write(html)
+        tmp.write(build_invoice_html(self.current_parsed, compact=False))
         tmp.close()
         webbrowser.open(f"file:///{tmp.name}")
 
@@ -805,12 +922,15 @@ class FattureApp(tk.Tk):
         self._set_info_text("")
         for item in self.lines_tree.get_children():
             self.lines_tree.delete(item)
+        self.preview_text.configure(state=tk.NORMAL)
+        self.preview_text.delete("1.0", tk.END)
+        self.preview_text.configure(state=tk.DISABLED)
         self.refresh_years()
         self.refresh_list()
         self.status_lbl.config(text="Fattura eliminata.")
 
     def export_csv(self):
-        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get())
+        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code())
         if not rows:
             messagebox.showwarning("Nessun dato", "Non ci sono fatture da esportare con i filtri attuali.")
             return
