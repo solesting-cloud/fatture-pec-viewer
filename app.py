@@ -764,7 +764,7 @@ class InvoiceSheetCanvas(tk.Frame):
         self.text = tk.Text(
             outer,
             wrap=tk.WORD,
-            font=("Segoe UI", 9.5),
+            font=("Segoe UI", 9),
             bg="#FFFFFF",
             fg="#0F172A",
             relief=tk.SOLID,
@@ -949,7 +949,7 @@ class InvoiceSheetCanvas(tk.Frame):
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.4.1")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
