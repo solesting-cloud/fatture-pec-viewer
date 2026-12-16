@@ -5,6 +5,7 @@ from email import policy
 import hashlib
 import html as html_lib
 import io
+from datetime import datetime
 import os
 import re
 import sqlite3
@@ -407,7 +408,10 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
 
     formato_file = "XML.P7M" if source_filename.lower().endswith(".p7m") else "XML"
 
+    has_attachment = 1 if len(allegati) > 0 else 0
+
     return {
+        "has_attachment": has_attachment,
         "file_originale": source_filename,
         "tipo_doc": tipo_doc,
         "tipo_doc_desc": tipo_doc_desc,
@@ -657,6 +661,14 @@ class DatabaseManager:
                     data_importazione TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            cols_info = [r[1] for r in conn.execute("PRAGMA table_info(fatture)").fetchall()]
+            if "has_attachment" not in cols_info:
+                conn.execute("ALTER TABLE fatture ADD COLUMN has_attachment INTEGER DEFAULT 0")
+            conn.commit()
+
+    def set_has_attachment(self, fid: int, has_att: int):
+        with self._connect() as conn:
+            conn.execute("UPDATE fatture SET has_attachment = ? WHERE id = ?", (1 if has_att else 0, fid))
             conn.commit()
 
     def exists_hash(self, file_hash: str) -> bool:
@@ -670,8 +682,8 @@ class DatabaseManager:
                 INSERT INTO fatture (
                     file_hash, numero, data, tipo_doc, fornitore, piva,
                     imponibile, iva, totale, divisa, causale, formato,
-                    nome_file_originale, percorso_archivio
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    nome_file_originale, percorso_archivio, has_attachment
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 file_hash,
                 meta["numero"],
@@ -687,6 +699,7 @@ class DatabaseManager:
                 meta["formato"],
                 orig_name,
                 archive_path,
+                1 if meta.get("has_attachment") else 0,
             ))
             conn.commit()
 
@@ -701,7 +714,7 @@ class DatabaseManager:
         max_amount: float | None = None,
     ):
         sql = """
-            SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale
+            SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale, COALESCE(has_attachment, 0)
             FROM fatture
             WHERE 1=1
         """
@@ -973,6 +986,7 @@ class FattureApp(tk.Tk):
         self._build_ui()
         self.refresh_years()
         self.refresh_suppliers()
+        self._apply_current_year_month_defaults()
         self.refresh_list()
 
     def _setup_styles(self):
@@ -1060,15 +1074,16 @@ class FattureApp(tk.Tk):
         left_frame = ttk.Frame(paned)
         paned.add(left_frame, weight=3)
 
-        cols = ("id", "data", "numero", "fornitore", "formato", "imponibile", "iva", "totale")
+        cols = ("id", "data", "numero", "fornitore", "formato", "allegato", "imponibile", "iva", "totale")
         self.tree = ttk.Treeview(left_frame, columns=cols, show="headings", selectmode="browse")
 
         headings = {
             "id": ("ID", 40, tk.CENTER),
             "data": ("Data", 86, tk.CENTER),
             "numero": ("Numero", 105, tk.W),
-            "fornitore": ("Fornitore", 215, tk.W),
-            "formato": ("Tipo", 70, tk.CENTER),
+            "fornitore": ("Fornitore", 205, tk.W),
+            "formato": ("Tipo", 66, tk.CENTER),
+            "allegato": ("All.", 44, tk.CENTER),
             "imponibile": ("Imponibile", 92, tk.E),
             "iva": ("IVA", 78, tk.E),
             "totale": ("Totale", 98, tk.E),
@@ -1142,6 +1157,21 @@ class FattureApp(tk.Tk):
         self.totals_lbl = ttk.Label(status_bar, text="Fatture: 0 | Imponibile: 0,00 € | IVA: 0,00 € | Totale: 0,00 €", style="Total.TLabel")
         self.totals_lbl.pack(side=tk.RIGHT)
 
+    def _apply_current_year_month_defaults(self):
+        """Imposta all'avvio anno e mese correnti (se presenti), lasciando libertà di cambiarli."""
+        now = datetime.now()
+        cur_year = f"{now.year:04d}"
+        cur_month_code = f"{now.month:02d}"
+
+        available_years = list(self.year_combo["values"])
+        if cur_year in available_years:
+            self.year_var.set(cur_year)
+        else:
+            self.year_var.set("Tutti")
+
+        month_label = next((lbl for code, lbl in MESI_FILTRO if code == cur_month_code), "Tutti")
+        self.month_var.set(month_label)
+
     def _selected_month_code(self) -> str:
         return self.month_label_to_code.get(self.month_var.get(), "Tutti")
 
@@ -1175,6 +1205,7 @@ class FattureApp(tk.Tk):
             "numero": 2,
             "fornitore": 3,
             "formato": 5,
+            "allegato": 11,
             "imponibile": 6,
             "iva": 7,
             "totale": 8,
@@ -1215,6 +1246,7 @@ class FattureApp(tk.Tk):
             "numero": "Numero",
             "fornitore": "Fornitore",
             "formato": "Tipo",
+            "allegato": "All.",
             "imponibile": "Imponibile",
             "iva": "IVA",
             "totale": "Totale",
@@ -1292,7 +1324,8 @@ class FattureApp(tk.Tk):
         tot_gen = 0.0
 
         for r in rows:
-            fid, data_doc, num, forn, piva, fmt, imp, iva, tot, _, _ = r
+            fid, data_doc, num, forn, piva, fmt, imp, iva, tot, _, _ = r[:11]
+            has_att = bool(r[11]) if len(r) > 11 else False
             tot_imp += imp or 0.0
             tot_iva += iva or 0.0
             tot_gen += tot or 0.0
@@ -1302,6 +1335,7 @@ class FattureApp(tk.Tk):
                 num,
                 forn,
                 fmt,
+                "✔" if has_att else "",
                 format_eur(imp),
                 format_eur(iva),
                 format_eur(tot),
@@ -1487,6 +1521,13 @@ class FattureApp(tk.Tk):
                 self.invoice_sheet.render_invoice(parsed)
             except Exception:
                 pass
+
+            has_att_now = 1 if parsed["allegati"] else 0
+            self.db.set_has_attachment(fid, has_att_now)
+            cur_vals = list(self.tree.item(sel[0], "values"))
+            if len(cur_vals) >= 9:
+                cur_vals[5] = "✔" if has_att_now else ""
+                self.tree.item(sel[0], values=tuple(cur_vals))
 
             if parsed["allegati"]:
                 self.btn_attachment.config(state=tk.NORMAL, text=f"📎 Estrai Allegato ({len(parsed['allegati'])})")
