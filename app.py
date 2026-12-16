@@ -387,7 +387,7 @@ class DatabaseManager:
             ))
             conn.commit()
 
-    def query_fatture(self, search_text: str = "", year_filter: str = "Tutti", month_filter: str = "Tutti"):
+    def query_fatture(self, search_text: str = "", year_filter: str = "Tutti", month_filter: str = "Tutti", supplier_filter: str = "Tutti"):
         sql = """
             SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale
             FROM fatture
@@ -404,6 +404,9 @@ class DatabaseManager:
         if month_filter and month_filter != "Tutti":
             sql += " AND substr(data, 6, 2) = ?"
             params.append(month_filter)
+        if supplier_filter and supplier_filter != "Tutti":
+            sql += " AND fornitore = ?"
+            params.append(supplier_filter)
 
         sql += " ORDER BY data DESC, id DESC"
         with self._connect() as conn:
@@ -413,6 +416,11 @@ class DatabaseManager:
         with self._connect() as conn:
             rows = conn.execute("SELECT DISTINCT substr(data, 1, 4) FROM fatture ORDER BY 1 DESC").fetchall()
             return [r[0] for r in rows if r[0] and len(r[0]) == 4]
+
+    def get_suppliers(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT DISTINCT fornitore FROM fatture WHERE fornitore IS NOT NULL AND trim(fornitore) != '' ORDER BY fornitore COLLATE NOCASE ASC").fetchall()
+            return [r[0] for r in rows]
 
     def get_by_id(self, fid: int):
         with self._connect() as conn:
@@ -437,9 +445,12 @@ class FattureApp(tk.Tk):
         self.current_archive_path = None
         self._preview_tmp_path = None
 
+        self.sort_col = "data"
+        self.sort_desc = True
         self._setup_styles()
         self._build_ui()
         self.refresh_years()
+        self.refresh_suppliers()
         self.refresh_list()
 
     def _setup_styles(self):
@@ -482,10 +493,16 @@ class FattureApp(tk.Tk):
         self.month_combo.pack(side=tk.LEFT, padx=(0, 10))
         self.month_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
+        ttk.Label(toolbar, text="Fornitore:").pack(side=tk.LEFT, padx=(2, 4))
+        self.supplier_var = tk.StringVar(value="Tutti")
+        self.supplier_combo = ttk.Combobox(toolbar, textvariable=self.supplier_var, state="readonly", width=24)
+        self.supplier_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.supplier_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
+
         ttk.Label(toolbar, text="Cerca:").pack(side=tk.LEFT, padx=(0, 4))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *args: self.refresh_list())
-        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=22)
+        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=18)
         search_entry.pack(side=tk.LEFT, padx=(0, 6))
 
         ttk.Button(toolbar, text="Pulisci", command=self.clear_filters).pack(side=tk.LEFT)
@@ -510,8 +527,9 @@ class FattureApp(tk.Tk):
             "totale": ("Totale", 100, tk.E),
         }
         for col, (text, width, anchor) in headings.items():
-            self.tree.heading(col, text=text)
+            self.tree.heading(col, text=text, command=lambda c=col: self.sort_by_column(c))
             self.tree.column(col, width=width, anchor=anchor)
+        self._update_heading_arrows()
 
         y_scroll = ttk.Scrollbar(left_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=y_scroll.set)
@@ -545,8 +563,11 @@ class FattureApp(tk.Tk):
             "iva": ("IVA %", 55, tk.E),
             "totale": ("Totale", 85, tk.E),
         }
+        self._line_headings_base = line_headings
+        self._line_sort_col = None
+        self._line_sort_desc = False
         for col, (text, width, anchor) in line_headings.items():
-            self.lines_tree.heading(col, text=text)
+            self.lines_tree.heading(col, text=text, command=lambda c=col: self.sort_lines_by_column(c))
             self.lines_tree.column(col, width=width, anchor=anchor)
 
         lines_scroll = ttk.Scrollbar(lines_tab, orient=tk.VERTICAL, command=self.lines_tree.yview)
@@ -590,9 +611,83 @@ class FattureApp(tk.Tk):
     def _selected_month_code(self) -> str:
         return self.month_label_to_code.get(self.month_var.get(), "Tutti")
 
+    def _parse_sort_key(self, col: str, val):
+        if col == "id":
+            try:
+                return (0, float(val))
+            except (ValueError, TypeError):
+                return (1, str(val or "").lower())
+        if col in ("imponibile", "iva", "totale", "prezzo"):
+            if isinstance(val, (int, float)):
+                return (0, float(val))
+            cleaned = str(val or "").replace("€", "").replace(" ", "").replace(".", "").replace(",", ".").replace("%", "").strip()
+            try:
+                return (0, float(cleaned))
+            except ValueError:
+                return (1, str(val or "").lower())
+        if col in ("num", "qta", "iva"):
+            cleaned = str(val or "").replace("%", "").replace(",", ".").strip()
+            try:
+                return (0, float(cleaned))
+            except ValueError:
+                return (1, str(val or "").lower())
+        return str(val or "").lower()
+
+    def _update_heading_arrows(self):
+        base_labels = {
+            "id": "ID",
+            "data": "Data",
+            "numero": "Numero",
+            "fornitore": "Fornitore",
+            "formato": "Tipo",
+            "imponibile": "Imponibile",
+            "iva": "IVA",
+            "totale": "Totale",
+        }
+        for col, label in base_labels.items():
+            if col == self.sort_col:
+                arrow = " ▼" if self.sort_desc else " ▲"
+            else:
+                arrow = ""
+            self.tree.heading(col, text=label + arrow)
+
+    def sort_by_column(self, col: str):
+        if self.sort_col == col:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_col = col
+            self.sort_desc = False
+        self._update_heading_arrows()
+        self.refresh_list()
+
+    def sort_lines_by_column(self, col: str):
+        if self._line_sort_col == col:
+            self._line_sort_desc = not self._line_sort_desc
+        else:
+            self._line_sort_col = col
+            self._line_sort_desc = False
+
+        items = []
+        for iid in self.lines_tree.get_children(""):
+            vals = self.lines_tree.item(iid, "values")
+            col_idx = ("num", "descrizione", "qta", "prezzo", "iva", "totale").index(col)
+            items.append((self._parse_sort_key(col, vals[col_idx]), iid))
+
+        items.sort(key=lambda pair: pair[0], reverse=self._line_sort_desc)
+        for idx, (_, iid) in enumerate(items):
+            self.lines_tree.move(iid, "", idx)
+
+        for c, (label, _, _) in self._line_headings_base.items():
+            if c == self._line_sort_col:
+                arrow = " ▼" if self._line_sort_desc else " ▲"
+            else:
+                arrow = ""
+            self.lines_tree.heading(c, text=label + arrow)
+
     def clear_filters(self):
         self.year_var.set("Tutti")
         self.month_var.set("Tutti")
+        self.supplier_var.set("Tutti")
         self.search_var.set("")
         self.refresh_list()
 
@@ -602,11 +697,40 @@ class FattureApp(tk.Tk):
         if self.year_var.get() not in years:
             self.year_var.set("Tutti")
 
+    def refresh_suppliers(self):
+        suppliers = ["Tutti"] + self.db.get_suppliers()
+        self.supplier_combo["values"] = suppliers
+        if self.supplier_var.get() not in suppliers:
+            self.supplier_var.set("Tutti")
+
     def refresh_list(self):
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code())
+        supplier_val = self.supplier_var.get() if hasattr(self, "supplier_var") else "Tutti"
+        rows = list(self.db.query_fatture(
+            self.search_var.get(),
+            self.year_var.get(),
+            self._selected_month_code(),
+            supplier_val,
+        ))
+
+        col_to_row_idx = {
+            "id": 0,
+            "data": 1,
+            "numero": 2,
+            "fornitore": 3,
+            "formato": 5,
+            "imponibile": 6,
+            "iva": 7,
+            "totale": 8,
+        }
+        sort_idx = col_to_row_idx.get(self.sort_col, 1)
+        rows.sort(
+            key=lambda r: self._parse_sort_key(self.sort_col, r[sort_idx]),
+            reverse=self.sort_desc,
+        )
+
         tot_imp = 0.0
         tot_iva = 0.0
         tot_gen = 0.0
@@ -728,6 +852,7 @@ class FattureApp(tk.Tk):
             tot_err += err
 
         self.refresh_years()
+        self.refresh_suppliers()
         self.refresh_list()
         self.status_lbl.config(text=f"Importazione completata: {tot_ok} nuove, {tot_dup} già presenti, {tot_err} errori.")
         messagebox.showinfo(
@@ -750,6 +875,7 @@ class FattureApp(tk.Tk):
                     tot_err += err
 
         self.refresh_years()
+        self.refresh_suppliers()
         self.refresh_list()
         self.status_lbl.config(text=f"Scansione cartella: {tot_ok} nuove, {tot_dup} duplicate, {tot_err} errori.")
         messagebox.showinfo(
@@ -926,11 +1052,12 @@ class FattureApp(tk.Tk):
         self.preview_text.delete("1.0", tk.END)
         self.preview_text.configure(state=tk.DISABLED)
         self.refresh_years()
+        self.refresh_suppliers()
         self.refresh_list()
         self.status_lbl.config(text="Fattura eliminata.")
 
     def export_csv(self):
-        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code())
+        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code(), self.supplier_var.get())
         if not rows:
             messagebox.showwarning("Nessun dato", "Non ci sono fatture da esportare con i filtri attuali.")
             return
