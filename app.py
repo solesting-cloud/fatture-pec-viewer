@@ -123,18 +123,37 @@ def sanitize_filename(name: str, max_len: int = 60) -> str:
     return cleaned[:max_len] or "Sconosciuto"
 
 
-def format_eur(value) -> str:
-    if value is None:
-        return "0,00 €"
-    try:
-        if isinstance(value, (int, float)):
-            num = float(value)
+def _to_float_safe(val, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    if isinstance(val, (int, float)):
+        try:
+            return float(val)
+        except (ValueError, TypeError):
+            return default
+    s = str(val).strip().replace("€", "").replace("%", "").replace(" ", "")
+    if not s:
+        return default
+    # Handle Italian (1.234,56) vs dot-decimal (1234.56 or 8.5)
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
         else:
-            cleaned = str(value).strip().replace("€", "").replace(" ", "").replace(",", ".")
-            num = float(cleaned)
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def format_eur(value) -> str:
+    try:
+        num = _to_float_safe(value, 0.0)
         s = f"{num:,.2f}"
         return s.replace(",", "X").replace(".", ",").replace("X", ".") + " €"
-    except (ValueError, TypeError):
+    except Exception:
         return "0,00 €"
 
 
@@ -280,22 +299,25 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
     causali = [c.text.strip() for c in dati_doc.findall("Causale") if c.text] if dati_doc is not None else []
 
     righe = []
-    for linea in body.findall("DatiBeniServizi/DettaglioLinee"):
-        num_linea = find_text(linea, "NumeroLinea")
+    for idx_l, linea in enumerate(body.findall("DatiBeniServizi/DettaglioLinee"), start=1):
+        num_linea = find_text(linea, "NumeroLinea") or str(idx_l)
         descr = find_text(linea, "Descrizione")
-        qta = find_text(linea, "Quantita", "1")
+        qta_raw = find_text(linea, "Quantita", "1")
+        qta_val = _to_float_safe(qta_raw, 1.0)
+        qta_str = f"{qta_val:g}" if qta_val else str(qta_raw)
         unita = find_text(linea, "UnitaMisura", "")
-        prezzo_un = find_text(linea, "PrezzoUnitario", "0")
-        prezzo_tot = find_text(linea, "PrezzoTotale", "0")
-        aliquota = find_text(linea, "AliquotaIVA", "0")
+        prezzo_un = _to_float_safe(find_text(linea, "PrezzoUnitario", "0"), 0.0)
+        prezzo_tot = _to_float_safe(find_text(linea, "PrezzoTotale", "0"), 0.0)
+        aliquota_val = _to_float_safe(find_text(linea, "AliquotaIVA", "0"), 0.0)
+        aliquota_str = f"{aliquota_val:g}" if aliquota_val else str(find_text(linea, "AliquotaIVA", "0"))
         righe.append({
             "num": num_linea,
             "descrizione": descr,
-            "quantita": qta,
+            "quantita": qta_str,
             "unita": unita,
             "prezzo_unitario": prezzo_un,
             "prezzo_totale": prezzo_tot,
-            "aliquota_iva": aliquota,
+            "aliquota_iva": aliquota_str,
         })
 
     riepiloghi_iva = []
@@ -916,7 +938,7 @@ class InvoiceSheetCanvas(tk.Frame):
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.0")
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.3")
         self.geometry("1340x790")
         self.minsize(1100, 660)
 
@@ -1089,7 +1111,7 @@ class FattureApp(tk.Tk):
         self.btn_attachment.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="📂 Mostra File", command=self.reveal_archived_file).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="🗑️ Elimina", command=self.delete_selected).pack(side=tk.RIGHT)
-        ttk.Button(action_bar, text="🔄 Esci per Aggiornare", command=self.exit_for_update).pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(action_bar, text="🔄 Aggiorna Ora", command=self.launch_external_updater).pack(side=tk.RIGHT, padx=(0, 6))
 
         status_bar = ttk.Frame(self, padding=(10, 4))
         status_bar.pack(fill=tk.X)
@@ -1440,8 +1462,11 @@ class FattureApp(tk.Tk):
                     format_eur(line["prezzo_totale"]),
                 ))
 
-            self.invoice_sheet.render_invoice(parsed)
             self.status_lbl.config(text=f"Fattura N° {parsed['numero']} del {format_date_it(parsed['data'])} — {parsed['fornitore']} ({rel_path})")
+            try:
+                self.invoice_sheet.render_invoice(parsed)
+            except Exception:
+                pass
 
             if parsed["allegati"]:
                 self.btn_attachment.config(state=tk.NORMAL, text=f"📎 Estrai Allegato ({len(parsed['allegati'])})")
@@ -1526,6 +1551,57 @@ class FattureApp(tk.Tk):
                 os.startfile(BASE_DIR)
         except OSError:
             pass
+        self.destroy()
+
+    def launch_external_updater(self):
+        """Avvia FattureUpdater.exe esterno, chiude l'app per sbloccare il .exe e lo riavvia aggiornato."""
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Modalità script", "L'aggiornamento automatico tramite FattureUpdater.exe è disponibile nell'eseguibile .exe compilato.")
+            return
+
+        target_exe = os.path.abspath(sys.executable)
+        candidates = [
+            os.path.join(BASE_DIR, "NuovaVersione", "FatturePECViewer.exe"),
+            os.path.join(BASE_DIR, "FatturePECViewer_nuovo.exe"),
+        ]
+        found_source = None
+        for cand in candidates:
+            if os.path.exists(cand) and os.path.abspath(cand) != target_exe:
+                found_source = cand
+                break
+
+        if not found_source:
+            chosen = filedialog.askopenfilename(
+                title="Seleziona il nuovo file FatturePECViewer.exe da installare",
+                initialdir=BASE_DIR,
+                filetypes=[("Eseguibile Windows (*.exe)", "*.exe")],
+            )
+            if not chosen:
+                return
+            found_source = os.path.abspath(chosen)
+
+        if found_source == target_exe:
+            messagebox.showwarning("Stesso file", "Seleziona un file .exe nuovo (ad esempio dentro 'NuovaVersione') diverso dall'eseguibile in esecuzione.")
+            return
+
+        updater_exe = os.path.join(BASE_DIR, "FattureUpdater.exe")
+        if not os.path.exists(updater_exe):
+            messagebox.showwarning(
+                "FattureUpdater.exe non trovato",
+                f"Non ho trovato FattureUpdater.exe in:\n{BASE_DIR}\n\nAssicurati di aver estratto anche FattureUpdater.exe dallo ZIP di GitHub.",
+            )
+            return
+
+        try:
+            subprocess.Popen(
+                [updater_exe, str(os.getpid()), target_exe, found_source],
+                cwd=BASE_DIR,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
+            )
+        except Exception as exc:
+            messagebox.showerror("Errore aggiornamento", f"Impossibile avviare l'aggiornatore esterno:\n{exc}")
+            return
+
         self.destroy()
 
     def export_csv(self):
