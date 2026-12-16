@@ -754,11 +754,11 @@ class DatabaseManager:
 
 
 class InvoiceSheetCanvas(tk.Frame):
-    """Anteprima su pagina unica pulita e ordinata, con intestazione PEC/SdI e dati completi."""
+    """Anteprima su pagina unica con titolo sobrio, info PEC/SdI piccole e ragione sociale in evidenza."""
 
     def __init__(self, parent):
-        super().__init__(parent, bg="#DDE3EA")
-        outer = tk.Frame(self, bg="#DDE3EA")
+        super().__init__(parent, bg="#E5E7EB")
+        outer = tk.Frame(self, bg="#E5E7EB")
         outer.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
         self.text = tk.Text(
@@ -766,7 +766,7 @@ class InvoiceSheetCanvas(tk.Frame):
             wrap=tk.WORD,
             font=("Segoe UI", 9),
             bg="#FFFFFF",
-            fg="#0F172A",
+            fg="#111827",
             relief=tk.FLAT,
             highlightthickness=1,
             highlightbackground="#CBD5E1",
@@ -787,20 +787,26 @@ class InvoiceSheetCanvas(tk.Frame):
         self.render_invoice(None)
 
     def _configure_tags(self):
-        self.text.tag_configure("doc_type", foreground="#0F172A", font=("Segoe UI", 18, "bold"), spacing1=0, spacing3=2)
-        self.text.tag_configure("doc_sub", foreground="#475569", font=("Segoe UI", 9), spacing1=0, spacing3=8)
-        self.text.tag_configure("pec_box", background="#F0F9FF", foreground="#0C4A6E", font=("Segoe UI", 9), spacing1=5, spacing3=5, lmargin1=8, lmargin2=8, rmargin=8)
-        self.text.tag_configure("sec_hdr", background="#0F172A", foreground="#FFFFFF", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=4, lmargin1=4, lmargin2=4, rmargin=4)
-        self.text.tag_configure("lbl", foreground="#475569", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("val", foreground="#0F172A", font=("Segoe UI", 9))
-        self.text.tag_configure("val_b", foreground="#0F172A", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("mono", foreground="#1E293B", font=("Consolas", 9))
-        self.text.tag_configure("tbl_hdr", background="#E2E8F0", foreground="#0F172A", font=("Consolas", 9, "bold"), spacing1=4, spacing3=4)
-        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#0F172A", font=("Consolas", 9), spacing1=2, spacing3=2)
-        self.text.tag_configure("row_odd", background="#F8FAFC", foreground="#0F172A", font=("Consolas", 9), spacing1=2, spacing3=2)
-        self.text.tag_configure("divider", foreground="#CBD5E1", font=("Consolas", 8))
-        self.text.tag_configure("tot_row", foreground="#0F172A", font=("Segoe UI", 9, "bold"), spacing1=2, spacing3=2)
-        self.text.tag_configure("tot_grand", background="#0F172A", foreground="#38BDF8", font=("Segoe UI", 11, "bold"), spacing1=6, spacing3=6, lmargin1=8, rmargin=8)
+        # Titolo e numero documento con dimensione normale e pulita
+        self.text.tag_configure("doc_header", foreground="#111827", font=("Segoe UI", 11, "bold"), spacing1=0, spacing3=2)
+        self.text.tag_configure("doc_sub", foreground="#4B5563", font=("Segoe UI", 9), spacing1=0, spacing3=4)
+        # Riga PEC / SdI molto piccola e discreta (senza "INTESTAZIONE PEC..." ingombrante)
+        self.text.tag_configure("pec_tiny", foreground="#6B7280", font=("Segoe UI", 7), spacing1=1, spacing3=6)
+        # Etichette Fornitore / Destinatario senza sfondo nero
+        self.text.tag_configure("party_tag", foreground="#374151", font=("Segoe UI", 9, "bold"), spacing1=8, spacing3=2)
+        # Ragione sociale / Denominazione ben in evidenza
+        self.text.tag_configure("rag_soc", foreground="#0F172A", font=("Segoe UI", 12, "bold"), spacing1=1, spacing3=3)
+        self.text.tag_configure("lbl", foreground="#4B5563", font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("val", foreground="#111827", font=("Segoe UI", 9))
+        self.text.tag_configure("mono", foreground="#1F2937", font=("Consolas", 9))
+        # Intestazione tabella righe pulita senza barra nera
+        self.text.tag_configure("lines_hdr_title", foreground="#111827", font=("Segoe UI", 10, "bold"), spacing1=10, spacing3=4)
+        self.text.tag_configure("tbl_hdr", background="#F3F4F6", foreground="#111827", font=("Consolas", 9, "bold"), spacing1=4, spacing3=4)
+        self.text.tag_configure("row_even", background="#FFFFFF", foreground="#111827", font=("Consolas", 9), spacing1=2, spacing3=2)
+        self.text.tag_configure("row_odd", background="#F9FAFB", foreground="#111827", font=("Consolas", 9), spacing1=2, spacing3=2)
+        self.text.tag_configure("divider", foreground="#D1D5DB", font=("Consolas", 8))
+        self.text.tag_configure("tot_row", foreground="#111827", font=("Segoe UI", 9, "bold"), spacing1=2, spacing3=2)
+        self.text.tag_configure("tot_grand", foreground="#0F172A", font=("Segoe UI", 11, "bold"), spacing1=4, spacing3=6)
 
     def render_invoice(self, parsed: dict | None):
         self.text.configure(state=tk.NORMAL)
@@ -816,39 +822,34 @@ class InvoiceSheetCanvas(tk.Frame):
         ces = p.get("cessionario", {})
         tr = p.get("trasmissione", {})
 
-        # 1. Testata documento + Numero / Data
-        doc_title = f"{p.get('tipo_doc_desc', 'Fattura').upper()}  N° {p['numero']}"
-        self.text.insert(tk.END, doc_title + "\n", "doc_type")
+        # 1. Titolo e numero documento con dimensione normale
+        doc_title = f"{p.get('tipo_doc_desc', 'Fattura')} N° {p['numero']}   ·   Data: {format_date_it(p['data'])}"
+        self.text.insert(tk.END, doc_title + "\n", "doc_header")
         self.text.insert(
             tk.END,
-            f"Data emissione: {format_date_it(p['data'])}   ·   Tipo: {p['tipo_doc']}   ·   Formato: {p['formato']}   ·   Valuta: {p.get('divisa', 'EUR')}\n",
+            f"Tipo: {p['tipo_doc']}   ·   Formato: {p['formato']}   ·   Valuta: {p.get('divisa', 'EUR')}\n",
             "doc_sub",
         )
 
-        # 2. Intestazione PEC & Trasmissione SdI
+        # 2. Dettagli PEC / SdI in carattere molto piccolo
         pec_parts = []
         if tr.get("pec_destinatario"):
-            pec_parts.append(f"PEC Destinatario: {tr['pec_destinatario']}")
+            pec_parts.append(f"PEC Dest.: {tr['pec_destinatario']}")
         if tr.get("codice_destinatario"):
             pec_parts.append(f"Cod. SdI: {tr['codice_destinatario']}")
         if ced.get("pec"):
-            pec_parts.append(f"PEC Fornitore: {ced['pec']}")
+            pec_parts.append(f"PEC Mitt.: {ced['pec']}")
         if ced.get("email") and ced.get("email") != ced.get("pec"):
             pec_parts.append(f"Email: {ced['email']}")
         if tr.get("trasmittente"):
-            pec_parts.append(f"Trasmittente: {tr['trasmittente']}")
-        if tr.get("progressivo"):
-            pec_parts.append(f"Prog.: {tr['progressivo']}")
+            pec_parts.append(f"Trasm.: {tr['trasmittente']}")
         if p.get("file_originale"):
             pec_parts.append(f"File: {p['file_originale']}")
+        self.text.insert(tk.END, "  ·  ".join(pec_parts) + "\n", "pec_tiny")
 
-        pec_line = "  |  ".join(pec_parts) if pec_parts else "Trasmissione FatturaPA / PEC"
-        self.text.insert(tk.END, f"INTESTAZIONE PEC / SDI:  {pec_line}\n", "pec_box")
-
-        # 3. Fornitore (Cedente)
-        self.text.insert(tk.END, "  FORNITORE (CEDENTE / PRESTATORE)\n", "sec_hdr")
-        self.text.insert(tk.END, "Ragione Sociale: ", "lbl")
-        self.text.insert(tk.END, f"{ced.get('nome', p['fornitore'])}\n", "val_b")
+        # 3. Fornitore: etichetta normale + Ragione Sociale in evidenza
+        self.text.insert(tk.END, "Fornitore\n", "party_tag")
+        self.text.insert(tk.END, f"{ced.get('nome', p['fornitore'])}\n", "rag_soc")
 
         fisc_ced = "  ·  ".join(
             x for x in [
@@ -858,20 +859,17 @@ class InvoiceSheetCanvas(tk.Frame):
             ] if x
         )
         if fisc_ced:
-            self.text.insert(tk.END, "Dati Fiscali:    ", "lbl")
             self.text.insert(tk.END, fisc_ced + "\n", "mono")
 
         addr_ced = ", ".join(x for x in [ced.get("indirizzo", ""), ced.get("citta", "")] if x)
         if ced.get("tel"):
             addr_ced = f"{addr_ced}  ·  Tel: {ced['tel']}" if addr_ced else f"Tel: {ced['tel']}"
         if addr_ced:
-            self.text.insert(tk.END, "Sede:            ", "lbl")
             self.text.insert(tk.END, addr_ced + "\n", "val")
 
-        # 4. Destinatario (Cessionario)
-        self.text.insert(tk.END, "  DESTINATARIO (CESSIONARIO / COMMITTENTE)\n", "sec_hdr")
-        self.text.insert(tk.END, "Denominazione:   ", "lbl")
-        self.text.insert(tk.END, f"{ces.get('nome', '-')}\n", "val_b")
+        # 4. Destinatario: etichetta normale + Ragione Sociale / Denominazione in evidenza
+        self.text.insert(tk.END, "Destinatario\n", "party_tag")
+        self.text.insert(tk.END, f"{ces.get('nome', '-')}\n", "rag_soc")
 
         fisc_ces = "  ·  ".join(
             x for x in [
@@ -880,20 +878,18 @@ class InvoiceSheetCanvas(tk.Frame):
             ] if x
         )
         if fisc_ces:
-            self.text.insert(tk.END, "Dati Fiscali:    ", "lbl")
             self.text.insert(tk.END, fisc_ces + "\n", "mono")
 
         addr_ces = ", ".join(x for x in [ces.get("indirizzo", ""), ces.get("citta", "")] if x)
         if addr_ces:
-            self.text.insert(tk.END, "Indirizzo:       ", "lbl")
             self.text.insert(tk.END, addr_ces + "\n", "val")
 
         if p.get("causale"):
-            self.text.insert(tk.END, "Causale:         ", "lbl")
+            self.text.insert(tk.END, "Causale: ", "lbl")
             self.text.insert(tk.END, p["causale"] + "\n", "val")
 
         # 5. Tabella Beni / Servizi
-        self.text.insert(tk.END, "  DETTAGLIO BENI / SERVIZI\n", "sec_hdr")
+        self.text.insert(tk.END, "Dettaglio Beni / Servizi\n", "lines_hdr_title")
         self.text.insert(
             tk.END,
             f"{'#':<3} {'DESCRIZIONE':<42} {'Q.TA':>7} {'PRZ.UN.':>11} {'IVA':>6} {'IMPORTO':>12}\n",
@@ -951,7 +947,7 @@ class InvoiceSheetCanvas(tk.Frame):
         )
         self.text.insert(
             tk.END,
-            f" TOTALE DOCUMENTO:  {format_eur(p['totale'])} \n",
+            f"TOTALE DOCUMENTO:  {format_eur(p['totale'])}\n",
             "tot_grand",
         )
 
