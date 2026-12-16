@@ -3,6 +3,7 @@ import csv
 import email
 from email import policy
 import hashlib
+import html as html_lib
 import io
 import os
 import re
@@ -20,6 +21,13 @@ try:
     HAS_ASN1 = True
 except ImportError:
     HAS_ASN1 = False
+
+try:
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    HAS_OPENPYXL = True
+except ImportError:
+    HAS_OPENPYXL = False
 
 
 def get_base_dir() -> str:
@@ -64,6 +72,49 @@ MESI_FILTRO = [
     ("12", "12 - Dicembre"),
 ]
 
+TIPI_DOC_IT = {
+    "TD01": "Fattura",
+    "TD02": "Acconto / Anticipo su fattura",
+    "TD03": "Acconto / Anticipo su parcella",
+    "TD04": "Nota di Credito",
+    "TD05": "Nota di Debito",
+    "TD06": "Parcella",
+    "TD16": "Integrazione fattura reverse charge interno",
+    "TD17": "Integrazione / autofattura acquisto servizi estero",
+    "TD18": "Integrazione acquisto beni intracomunitari",
+    "TD19": "Integrazione / autofattura acquisto beni art.17",
+    "TD20": "Autofattura regolarizzazione",
+    "TD24": "Fattura differita",
+    "TD25": "Fattura differita triangolare",
+    "TD27": "Fattura autoconsumo / cessioni gratuite",
+}
+
+MODALITA_PAG_IT = {
+    "MP01": "Contanti",
+    "MP02": "Assegno",
+    "MP03": "Assegno circolare",
+    "MP04": "Contanti presso Tesoreria",
+    "MP05": "Bonifico",
+    "MP06": "Vaglia cambiario",
+    "MP07": "Bollettino bancario",
+    "MP08": "Carta di pagamento",
+    "MP09": "RID",
+    "MP10": "RID utenze",
+    "MP11": "RID veloce",
+    "MP12": "RIBA",
+    "MP13": "MAV",
+    "MP14": "Quietanza erario",
+    "MP15": "Giroconto su conti di contabilità speciale",
+    "MP16": "Domiciliazione bancaria",
+    "MP17": "Domiciliazione postale",
+    "MP18": "Bollettino di c/c postale",
+    "MP19": "SEPA Direct Debit",
+    "MP20": "SEPA Direct Debit CORE",
+    "MP21": "SEPA Direct Debit B2B",
+    "MP22": "Trattenuta su somme già riscosse",
+    "MP23": "PagoPA",
+}
+
 
 def sanitize_filename(name: str, max_len: int = 60) -> str:
     if not name:
@@ -78,6 +129,15 @@ def format_eur(value: float) -> str:
         return s.replace(",", "X").replace(".", ",").replace("X", ".") + " €"
     except (ValueError, TypeError):
         return "0,00 €"
+
+
+def format_date_it(iso_date: str) -> str:
+    if not iso_date:
+        return "-"
+    parts = iso_date.split("-")
+    if len(parts) == 3 and len(parts[0]) == 4:
+        return f"{parts[2]}/{parts[1]}/{parts[0]}"
+    return iso_date
 
 
 def extract_xml_bytes_from_p7m(raw_bytes: bytes) -> bytes:
@@ -163,24 +223,49 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
         el = node.find(path)
         return el.text.strip() if (el is not None and el.text) else default
 
+    def parse_party(party_node, fallback_name="Sconosciuto") -> dict:
+        if party_node is None:
+            return {"nome": fallback_name, "piva": "", "cf": "", "indirizzo": "", "citta": "", "regime": ""}
+        dati_anag = party_node.find("DatiAnagrafici")
+        nome = find_text(dati_anag, "Anagrafica/Denominazione")
+        if not nome:
+            n = find_text(dati_anag, "Anagrafica/Nome")
+            c = find_text(dati_anag, "Anagrafica/Cognome")
+            nome = f"{n} {c}".strip() or fallback_name
+        piva_num = find_text(dati_anag, "IdFiscaleIVA/IdCodice")
+        paese = find_text(dati_anag, "IdFiscaleIVA/IdPaese", "IT")
+        piva_full = f"{paese}{piva_num}" if piva_num else ""
+        cf = find_text(dati_anag, "CodiceFiscale")
+        regime = find_text(dati_anag, "RegimeFiscale")
+
+        sede = party_node.find("Sede")
+        via = find_text(sede, "Indirizzo")
+        civico = find_text(sede, "NumeroCivico")
+        cap = find_text(sede, "CAP")
+        comune = find_text(sede, "Comune")
+        prov = find_text(sede, "Provincia")
+        indirizzo_riga = f"{via} {civico}".strip()
+        citta_riga = " ".join(p for p in [cap, comune, f"({prov})" if prov else ""] if p).strip()
+        return {
+            "nome": nome,
+            "piva": piva_full,
+            "cf": cf,
+            "indirizzo": indirizzo_riga,
+            "citta": citta_riga,
+            "regime": regime,
+        }
+
     header = root.find("FatturaElettronicaHeader")
     body = root.find("FatturaElettronicaBody")
     if body is None:
         raise ValueError("Il file non contiene il nodo FatturaElettronicaBody.")
 
-    cedente = header.find("CedentePrestatore/DatiAnagrafici") if header is not None else None
-    denominazione = find_text(cedente, "Anagrafica/Denominazione")
-    if not denominazione:
-        nome = find_text(cedente, "Anagrafica/Nome")
-        cognome = find_text(cedente, "Anagrafica/Cognome")
-        denominazione = f"{nome} {cognome}".strip() or "Fornitore Sconosciuto"
-
-    piva = find_text(cedente, "IdFiscaleIVA/IdCodice") or find_text(cedente, "CodiceFiscale")
-    paese = find_text(cedente, "IdFiscaleIVA/IdPaese", "IT")
-    piva_completa = f"{paese}{piva}" if piva else ""
+    cedente_info = parse_party(header.find("CedentePrestatore") if header is not None else None, "Fornitore Sconosciuto")
+    cessionario_info = parse_party(header.find("CessionarioCommittente") if header is not None else None, "Cliente / Destinatario")
 
     dati_doc = body.find("DatiGenerali/DatiGeneraliDocumento")
     tipo_doc = find_text(dati_doc, "TipoDocumento", "TD01")
+    tipo_doc_desc = TIPI_DOC_IT.get(tipo_doc, tipo_doc)
     numero = find_text(dati_doc, "Numero", "SenzaNumero")
     data_doc = find_text(dati_doc, "Data", "1970-01-01")
     divisa = find_text(dati_doc, "Divisa", "EUR")
@@ -192,6 +277,7 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
         num_linea = find_text(linea, "NumeroLinea")
         descr = find_text(linea, "Descrizione")
         qta = find_text(linea, "Quantita", "1")
+        unita = find_text(linea, "UnitaMisura", "")
         prezzo_un = find_text(linea, "PrezzoUnitario", "0")
         prezzo_tot = find_text(linea, "PrezzoTotale", "0")
         aliquota = find_text(linea, "AliquotaIVA", "0")
@@ -199,17 +285,29 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
             "num": num_linea,
             "descrizione": descr,
             "quantita": qta,
+            "unita": unita,
             "prezzo_unitario": prezzo_un,
             "prezzo_totale": prezzo_tot,
             "aliquota_iva": aliquota,
         })
 
+    riepiloghi_iva = []
     imponibile_tot = 0.0
     imposta_tot = 0.0
     for riep in body.findall("DatiBeniServizi/DatiRiepilogo"):
         try:
-            imponibile_tot += float(find_text(riep, "ImponibileImporto", "0"))
-            imposta_tot += float(find_text(riep, "Imposta", "0"))
+            imp_val = float(find_text(riep, "ImponibileImporto", "0"))
+            iva_val = float(find_text(riep, "Imposta", "0"))
+            aliq_val = find_text(riep, "AliquotaIVA", "0")
+            natura = find_text(riep, "Natura", "")
+            imponibile_tot += imp_val
+            imposta_tot += iva_val
+            riepiloghi_iva.append({
+                "aliquota": aliq_val,
+                "natura": natura,
+                "imponibile": round(imp_val, 2),
+                "imposta": round(iva_val, 2),
+            })
         except ValueError:
             pass
 
@@ -220,6 +318,22 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
             totale_finale = round(imponibile_tot + imposta_tot, 2)
     else:
         totale_finale = round(imponibile_tot + imposta_tot, 2)
+
+    pagamenti = []
+    for dp in body.findall("DatiPagamento/DettaglioPagamento"):
+        mod_cod = find_text(dp, "ModalitaPagamento", "")
+        mod_desc = MODALITA_PAG_IT.get(mod_cod, mod_cod)
+        scadenza = find_text(dp, "DataScadenzaPagamento", "")
+        imp_pag = find_text(dp, "ImportoPagamento", "")
+        iban = find_text(dp, "IBAN", "")
+        istituto = find_text(dp, "IstitutoFinanziario", "")
+        pagamenti.append({
+            "modalita": f"{mod_desc} ({mod_cod})" if mod_cod and mod_desc != mod_cod else mod_desc,
+            "scadenza": scadenza,
+            "importo": imp_pag,
+            "iban": iban,
+            "istituto": istituto,
+        })
 
     allegati = []
     for all_el in body.findall("Allegati"):
@@ -237,89 +351,191 @@ def parse_fatturapa(xml_bytes: bytes, source_filename: str) -> dict:
 
     return {
         "tipo_doc": tipo_doc,
+        "tipo_doc_desc": tipo_doc_desc,
         "numero": numero,
         "data": data_doc,
         "divisa": divisa,
-        "fornitore": denominazione,
-        "piva": piva_completa,
+        "fornitore": cedente_info["nome"],
+        "piva": cedente_info["piva"] or cedente_info["cf"],
+        "cedente": cedente_info,
+        "cessionario": cessionario_info,
         "imponibile": round(imponibile_tot, 2),
         "iva": round(imposta_tot, 2),
         "totale": round(totale_finale, 2),
         "causale": " | ".join(causali),
         "formato": formato_file,
         "righe": righe,
+        "riepiloghi_iva": riepiloghi_iva,
+        "pagamenti": pagamenti,
         "allegati": allegati,
     }
 
 
-def build_invoice_html(parsed: dict, compact: bool = False) -> str:
-    """Genera l'HTML leggibile/stampabile della fattura (completo o compatto per anteprima)."""
+def build_invoice_html(parsed: dict) -> str:
+    """Genera l'HTML professionale stile documento fattura reale, pronto per stampa o PDF."""
+    esc = html_lib.escape
+    ced = parsed.get("cedente", {})
+    ces = parsed.get("cessionario", {})
+
     rows_html = ""
-    for r in parsed["righe"]:
+    for idx, r in enumerate(parsed["righe"]):
+        bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
+        qta_txt = f"{r['quantita']} {r.get('unita', '')}".strip()
         rows_html += f"""
-        <tr>
-            <td style="text-align:center">{r['num']}</td>
-            <td>{r['descrizione']}</td>
-            <td style="text-align:right">{r['quantita']}</td>
-            <td style="text-align:right">{format_eur(r['prezzo_unitario'])}</td>
-            <td style="text-align:right">{r['aliquota_iva']}%</td>
-            <td style="text-align:right"><b>{format_eur(r['prezzo_totale'])}</b></td>
+        <tr style="background:{bg};">
+            <td style="text-align:center;color:#64748B;">{esc(str(r['num']))}</td>
+            <td>{esc(r['descrizione'])}</td>
+            <td style="text-align:right;white-space:nowrap;">{esc(qta_txt)}</td>
+            <td style="text-align:right;white-space:nowrap;">{format_eur(r['prezzo_unitario'])}</td>
+            <td style="text-align:right;white-space:nowrap;">{esc(str(r['aliquota_iva']))}%</td>
+            <td style="text-align:right;white-space:nowrap;"><b>{format_eur(r['prezzo_totale'])}</b></td>
         </tr>
         """
 
     if not rows_html:
-        rows_html = '<tr><td colspan="6" style="text-align:center;color:#666;">Nessuna riga di dettaglio presente</td></tr>'
+        rows_html = '<tr><td colspan="6" style="text-align:center;color:#64748B;padding:16px;">Nessuna riga di dettaglio presente</td></tr>'
 
-    pad = "12px" if compact else "28px"
-    title_sz = "16px" if compact else "20px"
-    tbl_sz = "11.5px" if compact else "13px"
-    print_btn = "" if compact else '<button class="no-print" onclick="window.print()" style="padding:8px 14px;margin-bottom:14px;cursor:pointer;">🖨️ Stampa / Salva come PDF</button>'
+    default_pay_html = '<div class="pay-box"><div class="section-lbl">DATI PAGAMENTO</div>Nessun dettaglio di pagamento specificato nell\'XML.</div>'
+    if parsed.get("pagamenti"):
+        items = []
+        for pg in parsed["pagamenti"]:
+            scad = f" · Scadenza: <b>{format_date_it(pg['scadenza'])}</b>" if pg.get("scadenza") else ""
+            imp = f" · Importo: <b>{format_eur(pg['importo'])}</b>" if pg.get("importo") else ""
+            iban = f"<br><span style='color:#475569;font-family:Consolas,monospace;'>IBAN: {esc(pg['iban'])}</span>" if pg.get("iban") else ""
+            items.append(f"<div>Modalità: <b>{esc(pg['modalita'] or '-')}</b>{scad}{imp}{iban}</div>")
+        pag_section_html = f"""
+        <div class="pay-box">
+          <div class="section-lbl">DATI PAGAMENTO & SCADENZE</div>
+          {''.join(items)}
+        </div>
+        """
+    else:
+        pag_section_html = default_pay_html
+
+    iva_rows_html = ""
+    for riep in parsed.get("riepiloghi_iva", []):
+        nat = f" ({esc(riep['natura'])})" if riep.get("natura") else ""
+        iva_rows_html += f"""
+        <tr>
+          <td style="color:#475569;">Aliquota {esc(str(riep['aliquota']))}%{nat}</td>
+          <td style="text-align:right;">Imp. {format_eur(riep['imponibile'])}</td>
+          <td style="text-align:right;">IVA {format_eur(riep['imposta'])}</td>
+        </tr>
+        """
+
+    ced_lines = []
+    if ced.get("piva"):
+        ced_lines.append(f"P.IVA: <b>{esc(ced['piva'])}</b>")
+    if ced.get("cf"):
+        ced_lines.append(f"Cod. Fiscale: {esc(ced['cf'])}")
+    if ced.get("indirizzo"):
+        ced_lines.append(esc(ced["indirizzo"]))
+    if ced.get("citta"):
+        ced_lines.append(esc(ced["citta"]))
+    ced_detail_html = "<br>".join(ced_lines)
+
+    ces_lines = []
+    if ces.get("piva"):
+        ces_lines.append(f"P.IVA: <b>{esc(ces['piva'])}</b>")
+    if ces.get("cf"):
+        ces_lines.append(f"Cod. Fiscale: {esc(ces['cf'])}")
+    if ces.get("indirizzo"):
+        ces_lines.append(esc(ces["indirizzo"]))
+    if ces.get("citta"):
+        ces_lines.append(esc(ces["citta"]))
+    ces_detail_html = "<br>".join(ces_lines)
 
     return f"""<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<title>Fattura {parsed['numero']} - {parsed['fornitore']}</title>
+<title>{esc(parsed['tipo_doc_desc'])} {esc(parsed['numero'])} - {esc(parsed['fornitore'])}</title>
 <style>
-  body {{ font-family: "Segoe UI", Arial, sans-serif; margin: {pad}; color: #1E293B; background: #FFFFFF; }}
-  .box {{ border: 1px solid #CBD5E1; padding: 12px 14px; border-radius: 8px; margin-bottom: 12px; background: #F8FAFC; }}
-  h1 {{ margin: 0 0 6px 0; font-size: {title_sz}; color: #0F172A; }}
-  .meta {{ font-size: {tbl_sz}; line-height: 1.45; color: #334155; }}
-  table {{ width: 100%; border-collapse: collapse; margin-top: 8px; font-size: {tbl_sz}; }}
-  th, td {{ border: 1px solid #CBD5E1; padding: 6px 8px; }}
-  th {{ background: #E2E8F0; color: #0F172A; text-align: left; }}
-  .totals {{ margin-top: 12px; margin-left: auto; width: 280px; }}
-  .totals td {{ background: #F8FAFC; }}
-  .grand td {{ background: #ECFDF5; color: #065F46; font-size: 13px; }}
-  @media print {{ .no-print {{ display: none; }} }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 24px; background: #E2E8F0; color: #0F172A; }}
+  .sheet {{ max-width: 860px; margin: 0 auto; background: #FFFFFF; border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,0.12); overflow: hidden; border: 1px solid #CBD5E1; }}
+  .top-banner {{ background: linear-gradient(135deg, #0F172A, #1E3A5F); color: #FFFFFF; padding: 20px 26px; display: flex; justify-content: space-between; align-items: center; }}
+  .doc-title {{ font-size: 20px; font-weight: 700; letter-spacing: 0.4px; }}
+  .doc-sub {{ font-size: 12px; color: #CBD5E1; margin-top: 4px; }}
+  .badge {{ background: #0EA5E9; color: #FFFFFF; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 700; }}
+  .content {{ padding: 24px 26px; }}
+  .parties {{ display: flex; gap: 16px; margin-bottom: 18px; }}
+  .party-card {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 8px; padding: 12px 14px; background: #F8FAFC; }}
+  .section-lbl {{ font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: #0284C7; margin-bottom: 6px; text-transform: uppercase; }}
+  .party-name {{ font-size: 15px; font-weight: 700; color: #0F172A; margin-bottom: 4px; }}
+  .party-detail {{ font-size: 12px; color: #334155; line-height: 1.45; }}
+  .meta-strip {{ display: flex; flex-wrap: wrap; gap: 16px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 14px; margin-bottom: 18px; font-size: 12.5px; }}
+  table.lines {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+  table.lines th {{ background: #1E293B; color: #FFFFFF; padding: 9px 10px; font-weight: 600; text-align: left; }}
+  table.lines td {{ border-bottom: 1px solid #E2E8F0; padding: 8px 10px; }}
+  .footer-grid {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-top: 20px; }}
+  .pay-box {{ flex: 1; border: 1px solid #CBD5E1; border-radius: 8px; padding: 12px 14px; background: #F8FAFC; font-size: 12px; line-height: 1.5; }}
+  .totals-box {{ width: 320px; border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; }}
+  .totals-box table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+  .totals-box td {{ padding: 8px 12px; border-bottom: 1px solid #E2E8F0; }}
+  .grand-row {{ background: #0F172A; color: #FFFFFF; font-size: 15px; font-weight: 700; }}
+  .toolbar {{ max-width: 860px; margin: 0 auto 12px auto; display: flex; justify-content: flex-end; }}
+  .btn-print {{ background: #0284C7; color: #FFFFFF; border: none; border-radius: 6px; padding: 9px 16px; font-weight: 700; cursor: pointer; font-size: 13px; }}
+  @media print {{ body {{ background: #FFFFFF; padding: 0; }} .sheet {{ box-shadow: none; border: none; }} .no-print {{ display: none; }} }}
 </style>
 </head>
 <body>
-  {print_btn}
-  <div class="box">
-    <h1>{parsed['fornitore']}</h1>
-    <div class="meta"><b>P.IVA / CF:</b> {parsed['piva'] or '-'} &nbsp;|&nbsp; <b>Formato:</b> {parsed['formato']}</div>
-    <div class="meta"><b>Documento:</b> {parsed['tipo_doc']} N° {parsed['numero']} del <b>{parsed['data']}</b></div>
-    <div class="meta"><b>Causale:</b> {parsed['causale'] or '-'}</div>
+  <div class="toolbar no-print">
+    <button class="btn-print" onclick="window.print()">🖨️ Stampa Fattura / Salva come PDF</button>
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th style="text-align:center;width:36px;">#</th>
-        <th>Descrizione</th>
-        <th style="text-align:right;width:54px;">Q.tà</th>
-        <th style="text-align:right;width:86px;">Prezzo</th>
-        <th style="text-align:right;width:54px;">IVA</th>
-        <th style="text-align:right;width:90px;">Totale</th>
-      </tr>
-    </thead>
-    <tbody>{rows_html}</tbody>
-  </table>
-  <table class="totals">
-    <tr><td><b>Imponibile</b></td><td style="text-align:right">{format_eur(parsed['imponibile'])}</td></tr>
-    <tr><td><b>Imposta IVA</b></td><td style="text-align:right">{format_eur(parsed['iva'])}</td></tr>
-    <tr class="grand"><td><b>TOTALE</b></td><td style="text-align:right"><b>{format_eur(parsed['totale'])}</b></td></tr>
-  </table>
+  <div class="sheet">
+    <div class="top-banner">
+      <div>
+        <div class="doc-title">{esc(parsed['tipo_doc_desc']).upper()} N° {esc(parsed['numero'])}</div>
+        <div class="doc-sub">Data emissione: <b>{format_date_it(parsed['data'])}</b> &nbsp;·&nbsp; Codice Tipo: {esc(parsed['tipo_doc'])} &nbsp;·&nbsp; Valuta: {esc(parsed['divisa'])}</div>
+      </div>
+      <div class="badge">{esc(parsed['formato'])}</div>
+    </div>
+    <div class="content">
+      <div class="parties">
+        <div class="party-card">
+          <div class="section-lbl">Fornitore (Cedente / Prestatore)</div>
+          <div class="party-name">{esc(ced.get('nome', parsed['fornitore']))}</div>
+          <div class="party-detail">{ced_detail_html}</div>
+        </div>
+        <div class="party-card">
+          <div class="section-lbl">Cliente (Cessionario / Committente)</div>
+          <div class="party-name">{esc(ces.get('nome', '-'))}</div>
+          <div class="party-detail">{ces_detail_html}</div>
+        </div>
+      </div>
+
+      <div class="meta-strip">
+        <div><b>Causale:</b> {esc(parsed['causale'] or 'Nessuna causale indicata')}</div>
+      </div>
+
+      <table class="lines">
+        <thead>
+          <tr>
+            <th style="text-align:center;width:40px;">#</th>
+            <th>Descrizione Bene / Servizio</th>
+            <th style="text-align:right;width:72px;">Q.tà</th>
+            <th style="text-align:right;width:96px;">Prezzo Un.</th>
+            <th style="text-align:right;width:64px;">IVA</th>
+            <th style="text-align:right;width:104px;">Importo</th>
+          </tr>
+        </thead>
+        <tbody>{rows_html}</tbody>
+      </table>
+
+      <div class="footer-grid">
+        {pag_section_html}
+        <div class="totals-box">
+          <table>
+            {iva_rows_html}
+            <tr><td><b>Totale Imponibile</b></td><td colspan="2" style="text-align:right;">{format_eur(parsed['imponibile'])}</td></tr>
+            <tr><td><b>Totale Imposta IVA</b></td><td colspan="2" style="text-align:right;">{format_eur(parsed['iva'])}</td></tr>
+            <tr class="grand-row"><td>TOTALE DOCUMENTO</td><td colspan="2" style="text-align:right;">{format_eur(parsed['totale'])}</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
 </body>
 </html>"""
 
@@ -387,7 +603,16 @@ class DatabaseManager:
             ))
             conn.commit()
 
-    def query_fatture(self, search_text: str = "", year_filter: str = "Tutti", month_filter: str = "Tutti", supplier_filter: str = "Tutti"):
+    def query_fatture(
+        self,
+        search_text: str = "",
+        year_filter: str = "Tutti",
+        month_filter: str = "Tutti",
+        supplier_filter: str = "Tutti",
+        format_filter: str = "Tutti",
+        min_amount: float | None = None,
+        max_amount: float | None = None,
+    ):
         sql = """
             SELECT id, data, numero, fornitore, piva, formato, imponibile, iva, totale, percorso_archivio, causale
             FROM fatture
@@ -407,6 +632,15 @@ class DatabaseManager:
         if supplier_filter and supplier_filter != "Tutti":
             sql += " AND fornitore = ?"
             params.append(supplier_filter)
+        if format_filter and format_filter != "Tutti":
+            sql += " AND formato = ?"
+            params.append(format_filter)
+        if min_amount is not None:
+            sql += " AND totale >= ?"
+            params.append(min_amount)
+        if max_amount is not None:
+            sql += " AND totale <= ?"
+            params.append(max_amount)
 
         sql += " ORDER BY data DESC, id DESC"
         with self._connect() as conn:
@@ -432,18 +666,257 @@ class DatabaseManager:
             conn.commit()
 
 
+class InvoiceSheetCanvas(tk.Frame):
+    """Renderizza a destra una vera anteprima grafica stile foglio fattura A4 scorrevole."""
+
+    def __init__(self, parent):
+        super().__init__(parent, bg="#CBD5E1")
+        self.canvas = tk.Canvas(self, bg="#CBD5E1", highlightthickness=0)
+        self.v_scroll = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.v_scroll.set)
+
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._parsed = None
+        self.canvas.bind("<Configure>", lambda e: self.redraw())
+        self.canvas.bind("<Enter>", self._bind_mousewheel)
+        self.canvas.bind("<Leave>", self._unbind_mousewheel)
+
+    def _bind_mousewheel(self, _event=None):
+        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+    def _unbind_mousewheel(self, _event=None):
+        self.canvas.unbind_all("<MouseWheel>")
+
+    def _on_mousewheel(self, event):
+        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def render_invoice(self, parsed: dict | None):
+        self._parsed = parsed
+        self.canvas.yview_moveto(0.0)
+        self.redraw()
+
+    def redraw(self):
+        self.canvas.delete("all")
+        cw = max(self.canvas.winfo_width(), 440)
+        margin = 14
+        sheet_w = cw - (margin * 2)
+        x0 = margin
+        x1 = x0 + sheet_w
+        y = margin
+
+        if not self._parsed:
+            self.canvas.create_rectangle(x0, y, x1, y + 180, fill="#FFFFFF", outline="#94A3B8")
+            self.canvas.create_text(
+                (x0 + x1) / 2,
+                y + 90,
+                text="Seleziona una fattura dall'elenco a sinistra\nper visualizzare l'anteprima grafica del documento.",
+                fill="#64748B",
+                font=("Segoe UI", 10),
+                justify=tk.CENTER,
+            )
+            self.canvas.configure(scrollregion=(0, 0, cw, y + 200))
+            return
+
+        p = self._parsed
+        ced = p.get("cedente", {})
+        ces = p.get("cessionario", {})
+
+        sheet_bg = self.canvas.create_rectangle(x0, y, x1, y + 600, fill="#FFFFFF", outline="#94A3B8", width=1)
+
+        # 1. Testata scura professionale della fattura
+        header_h = 58
+        self.canvas.create_rectangle(x0, y, x1, y + header_h, fill="#0F172A", outline="#0F172A")
+        doc_title = f"{p.get('tipo_doc_desc', 'Fattura').upper()} N° {p['numero']}"
+        self.canvas.create_text(
+            x0 + 14, y + 18,
+            text=doc_title, fill="#FFFFFF", font=("Segoe UI", 11, "bold"), anchor=tk.W
+        )
+        sub_meta = f"Data: {format_date_it(p['data'])}   ·   Codice: {p['tipo_doc']}   ·   Valuta: {p.get('divisa', 'EUR')}"
+        self.canvas.create_text(
+            x0 + 14, y + 40,
+            text=sub_meta, fill="#CBD5E1", font=("Segoe UI", 8.5), anchor=tk.W
+        )
+        badge_w = 66
+        self.canvas.create_rectangle(x1 - badge_w - 12, y + 17, x1 - 12, y + 41, fill="#0284C7", outline="")
+        self.canvas.create_text(
+            x1 - 12 - badge_w / 2, y + 29,
+            text=p["formato"], fill="#FFFFFF", font=("Segoe UI", 8, "bold")
+        )
+        y += header_h + 12
+
+        # 2. Due riquadri affiancati: FORNITORE (sx) e CLIENTE/DESTINATARIO (dx)
+        gap = 10
+        col_w = (sheet_w - 24 - gap) / 2
+        bx_left = x0 + 12
+        bx_right = bx_left + col_w + gap
+        box_h = 92
+
+        self.canvas.create_rectangle(bx_left, y, bx_left + col_w, y + box_h, fill="#F8FAFC", outline="#CBD5E1")
+        self.canvas.create_text(bx_left + 8, y + 11, text="FORNITORE (CEDENTE)", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
+        self.canvas.create_text(
+            bx_left + 8, y + 26,
+            text=ced.get("nome", p["fornitore"]), fill="#0F172A", font=("Segoe UI", 9, "bold"),
+            width=col_w - 16, anchor=tk.NW
+        )
+        ced_lines = []
+        if ced.get("piva"):
+            ced_lines.append(f"P.IVA: {ced['piva']}")
+        if ced.get("cf") and ced.get("cf") != ced.get("piva", "").replace("IT", ""):
+            ced_lines.append(f"CF: {ced['cf']}")
+        if ced.get("indirizzo"):
+            ced_lines.append(ced["indirizzo"])
+        if ced.get("citta"):
+            ced_lines.append(ced["citta"])
+        self.canvas.create_text(
+            bx_left + 8, y + 46,
+            text="\n".join(ced_lines[:3]), fill="#334155", font=("Segoe UI", 8),
+            width=col_w - 16, anchor=tk.NW
+        )
+
+        self.canvas.create_rectangle(bx_right, y, bx_right + col_w, y + box_h, fill="#F8FAFC", outline="#CBD5E1")
+        self.canvas.create_text(bx_right + 8, y + 11, text="CLIENTE (DESTINATARIO)", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
+        self.canvas.create_text(
+            bx_right + 8, y + 26,
+            text=ces.get("nome", "-"), fill="#0F172A", font=("Segoe UI", 9, "bold"),
+            width=col_w - 16, anchor=tk.NW
+        )
+        ces_lines = []
+        if ces.get("piva"):
+            ces_lines.append(f"P.IVA: {ces['piva']}")
+        if ces.get("cf"):
+            ces_lines.append(f"CF: {ces['cf']}")
+        if ces.get("indirizzo"):
+            ces_lines.append(ces["indirizzo"])
+        if ces.get("citta"):
+            ces_lines.append(ces["citta"])
+        self.canvas.create_text(
+            bx_right + 8, y + 46,
+            text="\n".join(ces_lines[:3]), fill="#334155", font=("Segoe UI", 8),
+            width=col_w - 16, anchor=tk.NW
+        )
+        y += box_h + 10
+
+        # 3. Barra Causale
+        if p.get("causale"):
+            causale_txt = f"Causale: {p['causale']}"
+            self.canvas.create_rectangle(x0 + 12, y, x1 - 12, y + 32, fill="#F1F5F9", outline="#CBD5E1")
+            self.canvas.create_text(
+                x0 + 20, y + 16,
+                text=causale_txt, fill="#1E293B", font=("Segoe UI", 8),
+                width=sheet_w - 40, anchor=tk.W
+            )
+            y += 40
+
+        # 4. Tabella Righe Beni / Servizi stile fattura
+        tbl_x0 = x0 + 12
+        tbl_x1 = x1 - 12
+        tbl_w = tbl_x1 - tbl_x0
+
+        c_num = tbl_x0 + 24
+        c_tot = tbl_x1 - 76
+        c_iva = c_tot - 42
+        c_prz = c_iva - 72
+        c_qta = c_prz - 44
+
+        th_h = 26
+        self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + th_h, fill="#1E293B", outline="#1E293B")
+        self.canvas.create_text((tbl_x0 + c_num) / 2, y + 13, text="#", fill="#FFFFFF", font=("Segoe UI", 8, "bold"))
+        self.canvas.create_text(c_num + 6, y + 13, text="Descrizione", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.W)
+        self.canvas.create_text(c_prz - 6, y + 13, text="Q.tà", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
+        self.canvas.create_text(c_iva - 6, y + 13, text="Prezzo", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
+        self.canvas.create_text(c_tot - 6, y + 13, text="IVA", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
+        self.canvas.create_text(tbl_x1 - 8, y + 13, text="Totale", fill="#FFFFFF", font=("Segoe UI", 8, "bold"), anchor=tk.E)
+        y += th_h
+
+        desc_w = max(80, c_qta - c_num - 10)
+        if not p["righe"]:
+            self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + 30, fill="#FFFFFF", outline="#E2E8F0")
+            self.canvas.create_text((tbl_x0 + tbl_x1) / 2, y + 15, text="Nessuna riga di dettaglio", fill="#64748B", font=("Segoe UI", 8.5))
+            y += 30
+        else:
+            for idx, r in enumerate(p["righe"]):
+                desc_clean = (r["descrizione"] or "-").replace("\n", " ").strip()
+                chars_per_line = max(18, int(desc_w / 5.6))
+                est_lines = max(1, min(4, (len(desc_clean) + chars_per_line - 1) // chars_per_line))
+                row_h = max(24, est_lines * 14 + 8)
+                row_bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
+
+                self.canvas.create_rectangle(tbl_x0, y, tbl_x1, y + row_h, fill=row_bg, outline="#E2E8F0")
+                self.canvas.create_text((tbl_x0 + c_num) / 2, y + 12, text=str(r["num"]), fill="#64748B", font=("Segoe UI", 8))
+                self.canvas.create_text(
+                    c_num + 6, y + 5,
+                    text=desc_clean, fill="#0F172A", font=("Segoe UI", 8),
+                    width=desc_w, anchor=tk.NW
+                )
+                self.canvas.create_text(c_prz - 6, y + 12, text=str(r["quantita"]), fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
+                self.canvas.create_text(c_iva - 6, y + 12, text=format_eur(r["prezzo_unitario"]), fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
+                self.canvas.create_text(c_tot - 6, y + 12, text=f"{r['aliquota_iva']}%", fill="#334155", font=("Segoe UI", 8), anchor=tk.E)
+                self.canvas.create_text(tbl_x1 - 8, y + 12, text=format_eur(r["prezzo_totale"]), fill="#0F172A", font=("Segoe UI", 8, "bold"), anchor=tk.E)
+                y += row_h
+
+        y += 14
+
+        # 5. Sezione inferiore: Pagamento / Scadenze (sinistra) + Riepilogo Totali (destra)
+        tot_box_w = min(235, tbl_w * 0.52)
+        pay_box_w = tbl_w - tot_box_w - 10
+        tot_x0 = tbl_x1 - tot_box_w
+
+        ty = y
+        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 24, fill="#F8FAFC", outline="#CBD5E1")
+        self.canvas.create_text(tot_x0 + 8, ty + 12, text="Imponibile:", fill="#334155", font=("Segoe UI", 8.5), anchor=tk.W)
+        self.canvas.create_text(tbl_x1 - 8, ty + 12, text=format_eur(p["imponibile"]), fill="#0F172A", font=("Segoe UI", 8.5, "bold"), anchor=tk.E)
+        ty += 24
+
+        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 24, fill="#F8FAFC", outline="#CBD5E1")
+        self.canvas.create_text(tot_x0 + 8, ty + 12, text="Imposta IVA:", fill="#334155", font=("Segoe UI", 8.5), anchor=tk.W)
+        self.canvas.create_text(tbl_x1 - 8, ty + 12, text=format_eur(p["iva"]), fill="#0F172A", font=("Segoe UI", 8.5, "bold"), anchor=tk.E)
+        ty += 24
+
+        self.canvas.create_rectangle(tot_x0, ty, tbl_x1, ty + 32, fill="#0F172A", outline="#0F172A")
+        self.canvas.create_text(tot_x0 + 8, ty + 16, text="TOTALE:", fill="#FFFFFF", font=("Segoe UI", 9.5, "bold"), anchor=tk.W)
+        self.canvas.create_text(tbl_x1 - 8, ty + 16, text=format_eur(p["totale"]), fill="#38BDF8", font=("Segoe UI", 10, "bold"), anchor=tk.E)
+        ty += 32
+
+        py = y
+        if pay_box_w >= 130:
+            pay_lines = []
+            for pg in p.get("pagamenti", []):
+                if pg.get("modalita"):
+                    pay_lines.append(f"Mod.: {pg['modalita']}")
+                if pg.get("scadenza"):
+                    pay_lines.append(f"Scadenza: {format_date_it(pg['scadenza'])}")
+                if pg.get("iban"):
+                    pay_lines.append(f"IBAN: {pg['iban']}")
+            if not pay_lines:
+                pay_lines = ["Pagamento non specificato"]
+            pay_h = max(80, len(pay_lines) * 14 + 26)
+            self.canvas.create_rectangle(tbl_x0, py, tbl_x0 + pay_box_w, py + pay_h, fill="#F8FAFC", outline="#CBD5E1")
+            self.canvas.create_text(tbl_x0 + 8, py + 11, text="PAGAMENTO & SCADENZE", fill="#0284C7", font=("Segoe UI", 7.5, "bold"), anchor=tk.W)
+            self.canvas.create_text(
+                tbl_x0 + 8, py + 24,
+                text="\n".join(pay_lines[:4]), fill="#334155", font=("Segoe UI", 7.8),
+                width=pay_box_w - 16, anchor=tk.NW
+            )
+            py += pay_h
+
+        y = max(ty, py) + 16
+        self.canvas.coords(sheet_bg, x0, margin, x1, y)
+        self.canvas.configure(scrollregion=(0, 0, cw, y + margin))
+
+
 class FattureApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Gestore & Archivio Fatture Elettroniche PEC")
-        self.geometry("1280x760")
-        self.minsize(1060, 640)
+        self.title("Gestore & Archivio Fatture Elettroniche PEC — v4.0")
+        self.geometry("1340x790")
+        self.minsize(1100, 660)
 
         os.makedirs(ARCHIVE_ROOT, exist_ok=True)
         self.db = DatabaseManager(DB_PATH)
         self.current_parsed = None
         self.current_archive_path = None
-        self._preview_tmp_path = None
 
         self.sort_col = "data"
         self.sort_desc = True
@@ -466,46 +939,71 @@ class FattureApp(tk.Tk):
         style.configure("Total.TLabel", font=("Segoe UI", 10, "bold"), foreground="#0F5132")
 
     def _build_ui(self):
-        toolbar = ttk.Frame(self, padding=(10, 8))
-        toolbar.pack(fill=tk.X)
+        toolbar_top = ttk.Frame(self, padding=(10, 8, 10, 4))
+        toolbar_top.pack(fill=tk.X)
 
-        ttk.Button(toolbar, text="📥 Importa File (XML / P7M / EML)", command=self.import_files).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(toolbar, text="📁 Importa Cartella", command=self.import_folder).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(toolbar, text="📊 Esporta Elenco CSV", command=self.export_csv).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(toolbar, text="🗂️ Apri Cartella Archivio", command=self.open_archive_root).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Button(toolbar_top, text="📥 Importa File (XML / P7M / EML)", command=self.import_files).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(toolbar_top, text="📁 Importa Cartella", command=self.import_folder).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(toolbar_top, text="📗 Esporta Excel (.xlsx)", command=self.export_excel).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(toolbar_top, text="📊 Esporta CSV", command=self.export_csv).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(toolbar_top, text="🗂️ Apri Cartella Archivio", command=self.open_archive_root).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Label(toolbar, text="Anno:").pack(side=tk.LEFT, padx=(2, 4))
+        filter_bar = ttk.Frame(self, padding=(10, 2, 10, 8))
+        filter_bar.pack(fill=tk.X)
+
+        ttk.Label(filter_bar, text="Anno:").pack(side=tk.LEFT, padx=(0, 3))
         self.year_var = tk.StringVar(value="Tutti")
-        self.year_combo = ttk.Combobox(toolbar, textvariable=self.year_var, state="readonly", width=8)
+        self.year_combo = ttk.Combobox(filter_bar, textvariable=self.year_var, state="readonly", width=7)
         self.year_combo.pack(side=tk.LEFT, padx=(0, 8))
         self.year_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
-        ttk.Label(toolbar, text="Mese:").pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Label(filter_bar, text="Mese:").pack(side=tk.LEFT, padx=(0, 3))
         self.month_label_to_code = {label: code for code, label in MESI_FILTRO}
         self.month_var = tk.StringVar(value="Tutti")
         self.month_combo = ttk.Combobox(
-            toolbar,
+            filter_bar,
             textvariable=self.month_var,
             values=[label for _, label in MESI_FILTRO],
             state="readonly",
-            width=15,
+            width=14,
         )
-        self.month_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self.month_combo.pack(side=tk.LEFT, padx=(0, 8))
         self.month_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
-        ttk.Label(toolbar, text="Fornitore:").pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Label(filter_bar, text="Fornitore:").pack(side=tk.LEFT, padx=(0, 3))
         self.supplier_var = tk.StringVar(value="Tutti")
-        self.supplier_combo = ttk.Combobox(toolbar, textvariable=self.supplier_var, state="readonly", width=24)
+        self.supplier_combo = ttk.Combobox(filter_bar, textvariable=self.supplier_var, state="readonly", width=22)
         self.supplier_combo.pack(side=tk.LEFT, padx=(0, 8))
         self.supplier_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
 
-        ttk.Label(toolbar, text="Cerca:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(filter_bar, text="Formato:").pack(side=tk.LEFT, padx=(0, 3))
+        self.format_var = tk.StringVar(value="Tutti")
+        self.format_combo = ttk.Combobox(
+            filter_bar,
+            textvariable=self.format_var,
+            values=["Tutti", "XML", "XML.P7M"],
+            state="readonly",
+            width=9,
+        )
+        self.format_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.format_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
+
+        ttk.Label(filter_bar, text="Totale € da:").pack(side=tk.LEFT, padx=(0, 3))
+        self.min_amt_var = tk.StringVar()
+        self.min_amt_var.trace_add("write", lambda *args: self.refresh_list())
+        ttk.Entry(filter_bar, textvariable=self.min_amt_var, width=8).pack(side=tk.LEFT, padx=(0, 4))
+
+        ttk.Label(filter_bar, text="a:").pack(side=tk.LEFT, padx=(0, 3))
+        self.max_amt_var = tk.StringVar()
+        self.max_amt_var.trace_add("write", lambda *args: self.refresh_list())
+        ttk.Entry(filter_bar, textvariable=self.max_amt_var, width=8).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(filter_bar, text="Cerca:").pack(side=tk.LEFT, padx=(0, 3))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *args: self.refresh_list())
-        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=18)
-        search_entry.pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Entry(filter_bar, textvariable=self.search_var, width=18).pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Button(toolbar, text="Pulisci", command=self.clear_filters).pack(side=tk.LEFT)
+        ttk.Button(filter_bar, text="Pulisci", command=self.clear_filters).pack(side=tk.LEFT)
 
         paned = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 6))
@@ -518,13 +1016,13 @@ class FattureApp(tk.Tk):
 
         headings = {
             "id": ("ID", 40, tk.CENTER),
-            "data": ("Data", 88, tk.CENTER),
-            "numero": ("Numero", 110, tk.W),
-            "fornitore": ("Fornitore", 220, tk.W),
+            "data": ("Data", 86, tk.CENTER),
+            "numero": ("Numero", 105, tk.W),
+            "fornitore": ("Fornitore", 215, tk.W),
             "formato": ("Tipo", 70, tk.CENTER),
-            "imponibile": ("Imponibile", 95, tk.E),
-            "iva": ("IVA", 80, tk.E),
-            "totale": ("Totale", 100, tk.E),
+            "imponibile": ("Imponibile", 92, tk.E),
+            "iva": ("IVA", 78, tk.E),
+            "totale": ("Totale", 98, tk.E),
         }
         for col, (text, width, anchor) in headings.items():
             self.tree.heading(col, text=text, command=lambda c=col: self.sort_by_column(c))
@@ -538,26 +1036,27 @@ class FattureApp(tk.Tk):
         y_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self.on_select_invoice)
 
-        # --- PANNELLO DESTRO: Righe Beni / Servizi + Anteprima Stampabile Integrata ---
-        right_frame = ttk.LabelFrame(paned, text=" Righe Beni / Servizi & Anteprima Stampabile ", padding=10)
-        paned.add(right_frame, weight=2)
-
-        self.info_text = tk.Text(right_frame, height=6, wrap=tk.WORD, font=("Segoe UI", 9), bg="#F8F9FA", relief=tk.FLAT, padx=8, pady=5)
-        self.info_text.pack(fill=tk.X, pady=(0, 6))
-        self.info_text.configure(state=tk.DISABLED)
+        # --- PANNELLO DESTRO: Anteprima Fattura (in primo piano) + Dettaglio Righe ---
+        right_frame = ttk.LabelFrame(paned, text=" Anteprima Fattura & Dettaglio Righe ", padding=8)
+        paned.add(right_frame, weight=3)
 
         right_notebook = ttk.Notebook(right_frame)
         right_notebook.pack(fill=tk.BOTH, expand=True)
 
-        # Tab 1: Righe Beni / Servizi (aperta in primo piano al click su una fattura)
+        invoice_tab = ttk.Frame(right_notebook)
+        right_notebook.add(invoice_tab, text=" 📄 Anteprima Fattura ")
+
+        self.invoice_sheet = InvoiceSheetCanvas(invoice_tab)
+        self.invoice_sheet.pack(fill=tk.BOTH, expand=True)
+
         lines_tab = ttk.Frame(right_notebook, padding=(4, 6))
-        right_notebook.add(lines_tab, text=" Righe Beni / Servizi ")
+        right_notebook.add(lines_tab, text=" 📋 Righe Beni / Servizi ")
 
         line_cols = ("num", "descrizione", "qta", "prezzo", "iva", "totale")
-        self.lines_tree = ttk.Treeview(lines_tab, columns=line_cols, show="headings", height=9)
+        self.lines_tree = ttk.Treeview(lines_tab, columns=line_cols, show="headings", height=12)
         line_headings = {
             "num": ("#", 35, tk.CENTER),
-            "descrizione": ("Descrizione", 220, tk.W),
+            "descrizione": ("Descrizione", 240, tk.W),
             "qta": ("Q.tà", 55, tk.E),
             "prezzo": ("Prezzo Un.", 80, tk.E),
             "iva": ("IVA %", 55, tk.E),
@@ -575,26 +1074,11 @@ class FattureApp(tk.Tk):
         self.lines_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         lines_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # Tab 2: Anteprima Stampabile diretta nel pannello destro
-        preview_tab = ttk.Frame(right_notebook, padding=(4, 6))
-        right_notebook.add(preview_tab, text=" Anteprima Stampabile ")
-
-        prev_bar = ttk.Frame(preview_tab)
-        prev_bar.pack(fill=tk.X, pady=(0, 4))
-        ttk.Button(prev_bar, text="🌐 Apri nel Browser / Stampa PDF", command=self.open_printable_html).pack(side=tk.LEFT)
-
-        self.preview_text = tk.Text(preview_tab, wrap=tk.WORD, font=("Consolas", 9), bg="#FFFFFF", fg="#0F172A", relief=tk.SOLID, borderwidth=1, padx=10, pady=8)
-        prev_scroll = ttk.Scrollbar(preview_tab, orient=tk.VERTICAL, command=self.preview_text.yview)
-        self.preview_text.configure(yscrollcommand=prev_scroll.set)
-        self.preview_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        prev_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.preview_text.configure(state=tk.DISABLED)
-
         action_bar = ttk.Frame(right_frame)
         action_bar.pack(fill=tk.X, pady=(8, 0))
 
-        ttk.Button(action_bar, text="🖨️ Apri Vista Stampabile", command=self.open_printable_html).pack(side=tk.LEFT, padx=(0, 6))
-        self.btn_attachment = ttk.Button(action_bar, text="📎 Estrai Allegato PDF", command=self.extract_embedded_attachment, state=tk.DISABLED)
+        ttk.Button(action_bar, text="🖨️ Stampa / Salva PDF", command=self.open_printable_html).pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_attachment = ttk.Button(action_bar, text="📎 Estrai Allegato", command=self.extract_embedded_attachment, state=tk.DISABLED)
         self.btn_attachment.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="📂 Mostra File", command=self.reveal_archived_file).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_bar, text="🗑️ Elimina", command=self.delete_selected).pack(side=tk.RIGHT)
@@ -611,6 +1095,47 @@ class FattureApp(tk.Tk):
 
     def _selected_month_code(self) -> str:
         return self.month_label_to_code.get(self.month_var.get(), "Tutti")
+
+    def _parse_amount_input(self, raw_str: str) -> float | None:
+        cleaned = raw_str.strip().replace("€", "").replace(" ", "").replace(",", ".")
+        if not cleaned:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+
+    def _get_filtered_rows(self):
+        supplier_val = self.supplier_var.get() if hasattr(self, "supplier_var") else "Tutti"
+        format_val = self.format_var.get() if hasattr(self, "format_var") else "Tutti"
+        min_amt = self._parse_amount_input(self.min_amt_var.get()) if hasattr(self, "min_amt_var") else None
+        max_amt = self._parse_amount_input(self.max_amt_var.get()) if hasattr(self, "max_amt_var") else None
+
+        rows = list(self.db.query_fatture(
+            self.search_var.get(),
+            self.year_var.get(),
+            self._selected_month_code(),
+            supplier_val,
+            format_val,
+            min_amt,
+            max_amt,
+        ))
+        col_to_row_idx = {
+            "id": 0,
+            "data": 1,
+            "numero": 2,
+            "fornitore": 3,
+            "formato": 5,
+            "imponibile": 6,
+            "iva": 7,
+            "totale": 8,
+        }
+        sort_idx = col_to_row_idx.get(self.sort_col, 1)
+        rows.sort(
+            key=lambda r: self._parse_sort_key(self.sort_col, r[sort_idx]),
+            reverse=self.sort_desc,
+        )
+        return rows
 
     def _parse_sort_key(self, col: str, val):
         if col == "id":
@@ -689,6 +1214,9 @@ class FattureApp(tk.Tk):
         self.year_var.set("Tutti")
         self.month_var.set("Tutti")
         self.supplier_var.set("Tutti")
+        self.format_var.set("Tutti")
+        self.min_amt_var.set("")
+        self.max_amt_var.set("")
         self.search_var.set("")
         self.refresh_list()
 
@@ -708,29 +1236,7 @@ class FattureApp(tk.Tk):
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        supplier_val = self.supplier_var.get() if hasattr(self, "supplier_var") else "Tutti"
-        rows = list(self.db.query_fatture(
-            self.search_var.get(),
-            self.year_var.get(),
-            self._selected_month_code(),
-            supplier_val,
-        ))
-
-        col_to_row_idx = {
-            "id": 0,
-            "data": 1,
-            "numero": 2,
-            "fornitore": 3,
-            "formato": 5,
-            "imponibile": 6,
-            "iva": 7,
-            "totale": 8,
-        }
-        sort_idx = col_to_row_idx.get(self.sort_col, 1)
-        rows.sort(
-            key=lambda r: self._parse_sort_key(self.sort_col, r[sort_idx]),
-            reverse=self.sort_desc,
-        )
+        rows = self._get_filtered_rows()
 
         tot_imp = 0.0
         tot_iva = 0.0
@@ -884,45 +1390,6 @@ class FattureApp(tk.Tk):
             f"Nuove fatture archiviate: {tot_ok}\nGià presenti (ignorate): {tot_dup}\nFile non validi/errori: {tot_err}",
         )
 
-    def _update_right_preview_text(self, parsed: dict):
-        lines = [
-            "==========================================================",
-            f"FATTURA {parsed['tipo_doc']} N° {parsed['numero']} DEL {parsed['data']}",
-            f"FORNITORE: {parsed['fornitore']} (P.IVA/CF: {parsed['piva'] or '-'})",
-            f"CAUSALE:   {parsed['causale'] or '-'}",
-            "==========================================================",
-            f"{'#':<3} {'DESCRIZIONE':<28} {'Q.TA':>5} {'TOTALE':>11}",
-            "----------------------------------------------------------",
-        ]
-        for r in parsed["righe"]:
-            desc = (r["descrizione"] or "").replace("\n", " ")[:28]
-            lines.append(
-                f"{str(r['num']):<3} {desc:<28} {str(r['quantita']):>5} {format_eur(r['prezzo_totale']):>11}"
-            )
-        lines.extend([
-            "----------------------------------------------------------",
-            f"Imponibile:  {format_eur(parsed['imponibile'])}",
-            f"IVA:         {format_eur(parsed['iva'])}",
-            f"TOTALE:      {format_eur(parsed['totale'])}",
-            "==========================================================",
-        ])
-        self.preview_text.configure(state=tk.NORMAL)
-        self.preview_text.delete("1.0", tk.END)
-        self.preview_text.insert("1.0", "\n".join(lines))
-        self.preview_text.configure(state=tk.DISABLED)
-
-    def _write_temp_preview_html(self, parsed: dict) -> str:
-        if self._preview_tmp_path and os.path.exists(self._preview_tmp_path):
-            try:
-                os.remove(self._preview_tmp_path)
-            except OSError:
-                pass
-        tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".html", encoding="utf-8")
-        tmp.write(build_invoice_html(parsed, compact=True))
-        tmp.close()
-        self._preview_tmp_path = tmp.name
-        return tmp.name
-
     def on_select_invoice(self, event=None):
         sel = self.tree.selection()
         if not sel:
@@ -940,9 +1407,10 @@ class FattureApp(tk.Tk):
             self.lines_tree.delete(item)
 
         if not os.path.exists(full_path):
-            self._set_info_text(f"ATTENZIONE: File archiviato non trovato su disco:\n{full_path}")
             self.current_parsed = None
+            self.invoice_sheet.render_invoice(None)
             self.btn_attachment.config(state=tk.DISABLED)
+            messagebox.showwarning("File mancante", f"File archiviato non trovato su disco:\n{full_path}")
             return
 
         try:
@@ -951,14 +1419,6 @@ class FattureApp(tk.Tk):
             xml_bytes = extract_xml_bytes_from_p7m(raw) if full_path.lower().endswith(".p7m") else raw
             parsed = parse_fatturapa(xml_bytes, os.path.basename(full_path))
             self.current_parsed = parsed
-
-            info = (
-                f"FORNITORE: {parsed['fornitore']}   (P.IVA / CF: {parsed['piva']})\n"
-                f"DOCUMENTO: {parsed['tipo_doc']} N° {parsed['numero']} del {parsed['data']}   [{parsed['formato']}]\n"
-                f"IMPORTI:   Imponibile {format_eur(parsed['imponibile'])}  |  IVA {format_eur(parsed['iva'])}  |  TOTALE {format_eur(parsed['totale'])}\n"
-                f"CAUSALE:   {parsed['causale'] or '-'}   |   ARCHIVIO: {rel_path}"
-            )
-            self._set_info_text(info)
 
             for line in parsed["righe"]:
                 self.lines_tree.insert("", tk.END, values=(
@@ -970,8 +1430,8 @@ class FattureApp(tk.Tk):
                     format_eur(line["prezzo_totale"]),
                 ))
 
-            self._update_right_preview_text(parsed)
-            self._write_temp_preview_html(parsed)
+            self.invoice_sheet.render_invoice(parsed)
+            self.status_lbl.config(text=f"Fattura N° {parsed['numero']} del {format_date_it(parsed['data'])} — {parsed['fornitore']} ({rel_path})")
 
             if parsed["allegati"]:
                 self.btn_attachment.config(state=tk.NORMAL, text=f"📎 Estrai Allegato ({len(parsed['allegati'])})")
@@ -979,15 +1439,10 @@ class FattureApp(tk.Tk):
                 self.btn_attachment.config(state=tk.DISABLED, text="📎 Nessun Allegato")
 
         except Exception as exc:
-            self._set_info_text(f"Errore durante la lettura della fattura:\n{exc}")
             self.current_parsed = None
+            self.invoice_sheet.render_invoice(None)
             self.btn_attachment.config(state=tk.DISABLED)
-
-    def _set_info_text(self, text: str):
-        self.info_text.configure(state=tk.NORMAL)
-        self.info_text.delete("1.0", tk.END)
-        self.info_text.insert("1.0", text)
-        self.info_text.configure(state=tk.DISABLED)
+            messagebox.showerror("Errore lettura", f"Errore durante la lettura della fattura:\n{exc}")
 
     def open_printable_html(self):
         if not self.current_parsed:
@@ -995,7 +1450,7 @@ class FattureApp(tk.Tk):
             return
 
         tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".html", encoding="utf-8")
-        tmp.write(build_invoice_html(self.current_parsed, compact=False))
+        tmp.write(build_invoice_html(self.current_parsed))
         tmp.close()
         webbrowser.open(f"file:///{tmp.name}")
 
@@ -1046,12 +1501,9 @@ class FattureApp(tk.Tk):
         self.db.delete_by_id(fid)
         self.current_parsed = None
         self.current_archive_path = None
-        self._set_info_text("")
+        self.invoice_sheet.render_invoice(None)
         for item in self.lines_tree.get_children():
             self.lines_tree.delete(item)
-        self.preview_text.configure(state=tk.NORMAL)
-        self.preview_text.delete("1.0", tk.END)
-        self.preview_text.configure(state=tk.DISABLED)
         self.refresh_years()
         self.refresh_suppliers()
         self.refresh_list()
@@ -1059,11 +1511,6 @@ class FattureApp(tk.Tk):
 
     def exit_for_update(self):
         """Chiude eventuali file temporanei e l'app così il .exe si sblocca per l'aggiornamento."""
-        if self._preview_tmp_path and os.path.exists(self._preview_tmp_path):
-            try:
-                os.remove(self._preview_tmp_path)
-            except OSError:
-                pass
         try:
             if sys.platform == "win32":
                 os.startfile(BASE_DIR)
@@ -1072,16 +1519,16 @@ class FattureApp(tk.Tk):
         self.destroy()
 
     def export_csv(self):
-        rows = self.db.query_fatture(self.search_var.get(), self.year_var.get(), self._selected_month_code(), self.supplier_var.get())
+        rows = self._get_filtered_rows()
         if not rows:
             messagebox.showwarning("Nessun dato", "Non ci sono fatture da esportare con i filtri attuali.")
             return
 
         save_path = filedialog.asksaveasfilename(
-            title="Esporta elenco fatture in CSV (compatibile Excel)",
+            title="Esporta elenco fatture in CSV",
             defaultextension=".csv",
             initialfile="Riepilogo_Fatture_PEC.csv",
-            filetypes=[("File CSV (Excel)", "*.csv")],
+            filetypes=[("File CSV", "*.csv")],
         )
         if not save_path:
             return
@@ -1105,6 +1552,120 @@ class FattureApp(tk.Tk):
                 ])
 
         messagebox.showinfo("Esportazione completata", f"File CSV salvato correttamente in:\n{save_path}")
+
+    def export_excel(self):
+        rows = self._get_filtered_rows()
+        if not rows:
+            messagebox.showwarning("Nessun dato", "Non ci sono fatture da esportare con i filtri attuali.")
+            return
+
+        if not HAS_OPENPYXL:
+            messagebox.showwarning("Libreria mancante", "Modulo openpyxl non presente: uso esportazione CSV.")
+            self.export_csv()
+            return
+
+        save_path = filedialog.asksaveasfilename(
+            title="Esporta in Excel (.xlsx) con Riepilogo Fornitori",
+            defaultextension=".xlsx",
+            initialfile="Contabilita_Fatture_PEC.xlsx",
+            filetypes=[("Cartella di lavoro Excel (*.xlsx)", "*.xlsx")],
+        )
+        if not save_path:
+            return
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Elenco Fatture"
+
+        header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True, size=10)
+        zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+        total_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+        thin_side = Side(style="thin", color="CBD5E1")
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+        headers = ["ID", "Data", "Numero", "Fornitore", "Partita IVA", "Formato", "Imponibile (€)", "IVA (€)", "Totale (€)", "Causale", "Percorso Archivio"]
+        ws.append(headers)
+        for col_idx in range(1, len(headers) + 1):
+            c = ws.cell(row=1, column=col_idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.alignment = Alignment(horizontal="center" if col_idx in (1, 2, 6) else "left", vertical="center")
+            c.border = cell_border
+        ws.freeze_panes = "A2"
+
+        supplier_agg: dict[str, dict] = {}
+        for idx, r in enumerate(rows, start=2):
+            fid, data_doc, num, forn, piva, fmt, imp, iva, tot, rel_path, causale = r
+            imp_v = float(imp or 0.0)
+            iva_v = float(iva or 0.0)
+            tot_v = float(tot or 0.0)
+
+            ws.append([fid, data_doc, num, forn, piva, fmt, imp_v, iva_v, tot_v, causale, rel_path])
+            for col_idx in range(1, 12):
+                cell = ws.cell(row=idx, column=col_idx)
+                cell.border = cell_border
+                if idx % 2 == 1:
+                    cell.fill = zebra_fill
+                if col_idx in (7, 8, 9):
+                    cell.number_format = "#,##0.00 €"
+                    cell.alignment = Alignment(horizontal="right")
+                elif col_idx in (1, 2, 6):
+                    cell.alignment = Alignment(horizontal="center")
+
+            key = forn or "Sconosciuto"
+            if key not in supplier_agg:
+                supplier_agg[key] = {"piva": piva or "", "count": 0, "imp": 0.0, "iva": 0.0, "tot": 0.0}
+            supplier_agg[key]["count"] += 1
+            supplier_agg[key]["imp"] += imp_v
+            supplier_agg[key]["iva"] += iva_v
+            supplier_agg[key]["tot"] += tot_v
+
+        last_row = len(rows) + 1
+        tot_row = last_row + 1
+        ws.cell(row=tot_row, column=4, value="TOTALE GENERALE").font = Font(bold=True)
+        for col_idx, col_let in ((7, "G"), (8, "H"), (9, "I")):
+            c = ws.cell(row=tot_row, column=col_idx, value=f"=SUM({col_let}2:{col_let}{last_row})")
+            c.font = Font(bold=True)
+            c.number_format = "#,##0.00 €"
+            c.fill = total_fill
+            c.border = cell_border
+
+        col_widths = [7, 13, 18, 34, 18, 11, 16, 15, 17, 36, 40]
+        for i, w in enumerate(col_widths, start=1):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+        ws_sup = wb.create_sheet(title="Riepilogo per Fornitore")
+        sup_headers = ["Fornitore", "Partita IVA", "N° Fatture", "Imponibile (€)", "IVA (€)", "Totale (€)"]
+        ws_sup.append(sup_headers)
+        for col_idx in range(1, len(sup_headers) + 1):
+            c = ws_sup.cell(row=1, column=col_idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.border = cell_border
+        ws_sup.freeze_panes = "A2"
+
+        sorted_sups = sorted(supplier_agg.items(), key=lambda item: item[1]["tot"], reverse=True)
+        for s_idx, (sup_name, info) in enumerate(sorted_sups, start=2):
+            ws_sup.append([sup_name, info["piva"], info["count"], round(info["imp"], 2), round(info["iva"], 2), round(info["tot"], 2)])
+            for col_idx in range(1, 7):
+                cell = ws_sup.cell(row=s_idx, column=col_idx)
+                cell.border = cell_border
+                if col_idx in (4, 5, 6):
+                    cell.number_format = "#,##0.00 €"
+                    cell.alignment = Alignment(horizontal="right")
+                elif col_idx == 3:
+                    cell.alignment = Alignment(horizontal="center")
+
+        sup_widths = [38, 18, 13, 17, 16, 18]
+        for i, w in enumerate(sup_widths, start=1):
+            ws_sup.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+        wb.save(save_path)
+        messagebox.showinfo(
+            "Esportazione Excel completata",
+            f"File Excel salvato in:\n{save_path}\n\nInclude i fogli:\n• Elenco Fatture\n• Riepilogo per Fornitore",
+        )
 
 
 if __name__ == "__main__":
