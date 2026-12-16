@@ -123,9 +123,16 @@ def sanitize_filename(name: str, max_len: int = 60) -> str:
     return cleaned[:max_len] or "Sconosciuto"
 
 
-def format_eur(value: float) -> str:
+def format_eur(value) -> str:
+    if value is None:
+        return "0,00 €"
     try:
-        s = f"{float(value):,.2f}"
+        if isinstance(value, (int, float)):
+            num = float(value)
+        else:
+            cleaned = str(value).strip().replace("€", "").replace(" ", "").replace(",", ".")
+            num = float(cleaned)
+        s = f"{num:,.2f}"
         return s.replace(",", "X").replace(".", ",").replace("X", ".") + " €"
     except (ValueError, TypeError):
         return "0,00 €"
@@ -1420,13 +1427,16 @@ class FattureApp(tk.Tk):
             parsed = parse_fatturapa(xml_bytes, os.path.basename(full_path))
             self.current_parsed = parsed
 
-            for line in parsed["righe"]:
+            for idx_line, line in enumerate(parsed["righe"], start=1):
+                num_str = str(line["num"] or idx_line)
+                qta_str = str(line["quantita"] or "1")
+                iva_str = f"{str(line['aliquota_iva'] or '0').replace(',', '.')}%"
                 self.lines_tree.insert("", tk.END, values=(
-                    line["num"],
-                    line["descrizione"],
-                    line["quantita"],
+                    num_str,
+                    str(line["descrizione"] or ""),
+                    qta_str,
                     format_eur(line["prezzo_unitario"]),
-                    f"{line['aliquota_iva']}%",
+                    iva_str,
                     format_eur(line["prezzo_totale"]),
                 ))
 
